@@ -1,7 +1,7 @@
 # FabriX-QA Development Phases
 
 **Last updated:** 2026-09-13
-**Current state:** Phase 2 detector training complete for prototype v2; image and file-video inference verified; full Phase 2/3 exit gates and Phase 1 product decisions remain open
+**Current state:** Prototype v2 detector plus verified local upload → detection → provisional grading → single-page results; scoped Phase 3/4 work complete, full phase exit gates and Phase 1 product decisions remain open
 **Legend:** `[ ]` not complete, `[x]` complete
 
 A checkbox is complete only when its artifact exists, relevant verification passes, and Memory plus affected docs reflect reality.
@@ -29,6 +29,7 @@ A checkbox is complete only when its artifact exists, relevant verification pass
 - [ ] Select and cite the applicable four-point inspection standard or buyer specification.
 - [ ] Validate defect-size point rules, units, repeated/edge defect treatment, and maximum points.
 - [ ] Define configurable A/B/C/D thresholds separately from four-point scoring.
+- [x] Define and disclose the explicitly authorized local `demo-v1` placeholder policy, API contract and operating limits; this does not complete standard/buyer-policy validation above.
 - [ ] Define and validate the yield-loss formula and required production inputs.
 - [ ] Produce the complete Operator/Maintenance/Manager permission matrix.
 - [ ] Define roll, line, camera, inspection, event, alert, and audit lifecycle/state diagrams.
@@ -85,6 +86,9 @@ A checkbox is complete only when its artifact exists, relevant verification pass
 
 **Goal:** process bounded live/recorded streams, persist evidence, and calculate auditable roll outcomes.
 
+- [x] Implement deterministic provisional class-based grading, zero-input/combination/boundary/invalid-input tests; keep genuine four-point and normalized grades below pending.
+- [x] Implement synchronous `POST /api/analyze` through the separate AI environment, real image/video annotation, bounded input handling, typed results and restricted annotated-media URLs; verify actual checkpoint integration.
+
 - [ ] Implement source lifecycle, reconnect, timestamps, frame IDs, and bounded backpressure.
 - [ ] Implement ROI selection, validation, coordinate transforms, and persistence.
 - [ ] Integrate edge frames with the frozen inference contract.
@@ -107,6 +111,9 @@ A checkbox is complete only when its artifact exists, relevant verification pass
 ## Phase 4 — Fullstack & Dashboard
 
 **Goal:** deliver the role-gated website workflow from live monitoring through reports.
+
+- [x] Build and browser-verify the separately authorized single-page local demo: file upload, real annotated image/playable video, detection/confidence table, provisional grade, class breakdown and loading/error/empty states; no login or navigation.
+- [x] Add typed runtime response parsing and local contract tests for this demo; pass frontend lint/build. This does not complete production role-based E2E coverage below.
 
 - [ ] Build accessible login/logout/session-expiry flows.
 - [ ] Build role-aware navigation backed by server authorization.

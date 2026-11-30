@@ -2,7 +2,7 @@
 
 **Version:** 1.2
 **Binding for:** both student developers and every AI coding agent
-**Last updated:** 2026-09-03
+**Last updated:** 2026-09-13
 
 ## 1. Mandatory session protocol
 
@@ -58,6 +58,7 @@ If the documented CI file or protection state is not visible locally, record the
 - Before adding or changing a Python dependency, run `python -m pip show <package>` in the target environment or inspect the package's canonical PyPI page to confirm its distribution name, import name, and purpose. Also check the consuming framework's exact-version documentation, optional requirements, and relevant source/runtime imports. Installation success alone is insufficient; different distribution/import names or an empty `Required-by` field do not prove a package is wrong or unused.
 - For this project's currently resolved Starlette 1.6.0, `httpx2==2.12.0` is the verified TestClient dependency; the earlier claim that HTTPX2 was unrelated was incorrect. Reassess against upstream evidence when upgrading Starlette. FastAPI-Mail 1.6.8 separately requires `httpx>=0.28.1`, so both distributions are expected in the backend environment. See Memory's 2026-09-03 verification record and source link.
 - Product thresholds must come from data, a named specification, buyer policy, or domain-expert validation. Never invent four-point grade or yield-loss thresholds and present them as facts.
+- Scoped exception authorized 2026-09-13: the local single-page prototype may use explicitly labeled `demo-v1` class-based points and provisional A/B/C/D bands (see `Demo.md`), with no auth/RBAC, navigation or alerts. This is not validation of an inspection standard or permission for public deployment. Keep the API/UI warnings and video repeated-observation disclosure; do not mark production grading/security phase gates complete. The private AI subprocess preserves separate environments and is not a second backend service.
 - Architectural uncertainty is recorded as an open decision, not silently resolved.
 - Human corrections and policy changes must be auditable; never erase original AI/scoring results.
 

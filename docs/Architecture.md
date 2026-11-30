@@ -1,7 +1,7 @@
 # FabriX-QA Architecture
 
-**Version:** 1.6
-**State:** Target architecture with implemented foundation, preprocessing and prototype image/file-video detector
+**Version:** 1.7
+**State:** Target architecture plus implemented local detector/grading/upload-results prototype
 **Last updated:** 2026-09-13
 
 ## 1. Architectural principles
@@ -42,18 +42,32 @@ FastAPI application (single backend)
                Tailwind CSS + Recharts
 ```
 
-The edge and AI modules may initially run in the same Python process/environment for the two-person FYP. A process/service split is allowed later only if measurements show it is necessary and the change is documented.
+### Implemented local-demo path (2026-09-13)
+
+Next.js `/` → multipart `POST /api/analyze` → FastAPI sync threadpool handler →
+private CLI subprocess using `ai/venv` → shared `FabricDetector` / file-video
+processor → typed observations → provisional grading → JSON + restricted
+annotated-media GET → browser results. There is still only one HTTP backend.
+The subprocess preserves the already separate backend/AI dependencies; it is
+not a queue or microservice and loads the checkpoint once per request.
+
+One process-local nonblocking lock, 120-second subprocess timeout and bounded
+uploads/videos limit the demo. Run one backend worker on loopback only. Artifacts
+are retained in ignored `artifacts/demo/{uuid}/`; only completed PNG/VP8-WebM
+outputs are published. No database, auth, tracking, live WebSockets or retention
+automation is implemented. `Demo.md` is the API/limits/runbook reference. Production
+edge placement, concurrency and persistence remain open, not decided by this demo.
 
 ## 3. Repository boundaries
 
 | Path | Responsibility | Foundation state |
 |---|---|---|
-| `frontend/` | Next.js website, Tailwind styling, Recharts views, browser WebSocket client | Minimal buildable shell only |
-| `backend/app/api/` | Versioned REST routers | Purpose-only placeholders |
+| `frontend/` | Next.js website; future role dashboards/charts/WebSockets | Single-page upload/results demo; other routes remain placeholders |
+| `backend/app/api/` | REST routers | Analyze upload and restricted annotated-media routes implemented |
 | `backend/app/core/` | Settings, persistence lifecycle, JWT/RBAC primitives | Purpose-only placeholders |
 | `backend/app/models/` | PostgreSQL ORM models | Purpose-only placeholders |
-| `backend/app/schemas/` | Pydantic boundary contracts | Purpose-only placeholders |
-| `backend/app/services/` | Grading, yield, notifications, reports | Purpose-only placeholders |
+| `backend/app/schemas/` | Pydantic boundary contracts | Typed detector/grading/analysis demo contracts; product contracts pending |
+| `backend/app/services/` | Grading, yield, notifications, reports | Provisional demo grading and subprocess orchestration; other services placeholders |
 | `backend/app/websockets/` | Authenticated live-event connections | Purpose-only placeholders |
 | `ai/datasets/` | Dataset instructions/manifests; raw and processed data are ignored | Five local sources audited; separate semantic and anomaly outputs |
 | `ai/training/` | Reproducible model training entry points | Colab notebook and offline tests; local runners remain placeholders |
@@ -68,7 +82,7 @@ The edge and AI modules may initially run in the same Python process/environment
 
 ### 4.1 Edge capture
 
-`stream_handler.py` now implements local file-video decoding, sequential frame inference, annotation, frame-index/nominal-time logs and verified encoding. It shares one `FabricDetector` from `ai/inference/run_detection.py`, defaults to `ai/models/best.pt`, and retains original dimensions/FPS without accumulating frames. Output publication follows a complete decode check; no overwrite is allowed. MP4/mp4v and AVI/MJPG are supported, without audio. Live capture/reconnect, sampling/backpressure across services and camera timestamps remain future work. `roi_selector.py` is still a placeholder. Raw video should not traverse FastAPI unless a later measured design requires it.
+`stream_handler.py` implements local file-video decoding, sequential frame inference, annotation, frame-index/nominal-time logs and verified encoding. It shares one `FabricDetector` from `ai/inference/run_detection.py`, defaults to `ai/models/best.pt`, and retains original dimensions/FPS without accumulating frames. Output publication follows a complete decode check; no overwrite is allowed. MP4/mp4v, AVI/MJPG and browser-playable WebM/VP8 are supported, without audio. The authorized upload demo passes short, bounded files through FastAPI; this is not a live camera transport design. Live capture/reconnect, sampling/backpressure across services and camera timestamps remain future work. `roi_selector.py` is still a placeholder.
 
 Prototype image/frame inference enforces the checkpoint's exact nine-name map,
 uses BGR arrays and 640-square letterboxing, and exposes original-image pixel boxes,

@@ -1,7 +1,7 @@
 # FabriX-QA Product Requirements Document
 
 **Version:** 1.0
-**Status:** Foundation and offline preparation complete; trained detector image/file-video prototype implemented; integrated product features remain pending
+**Status:** Local detector → provisional grading → upload/results website prototype verified; production workflows and scoring validation remain pending
 **Last updated:** 2026-09-13
 **Team:** Two-person final-year-project team
 **Product form:** Website only; no mobile application
@@ -15,6 +15,16 @@ FabriX-QA is an AI-assisted textile quality-control system that turns continuous
 Manual inspection is affected by fatigue, line speed, subjective judgement, and incomplete record keeping. Missed defects create rework, rejected deliveries, and material loss; late reporting prevents maintenance teams from responding while a fault is still producing damaged fabric. FabriX-QA creates a live, searchable quality record and shortens the feedback loop between inspection, operations, maintenance, and management.
 
 ## 3. Users and access
+
+**Local-demo exception (2026-09-13):** Zarwan explicitly authorized one upload/results
+page and synchronous image/video analysis without authentication, roles, navigation,
+alerts or databases. Bind it only to loopback. It returns real baseline-v2 detections
+and **provisional** `demo-v1` class points (1–4) with raw-total grades A 0–4,
+B 5–9, C 10–19, D ≥20. These are not the measured/normalized four-point rules
+below. Videos count repeated frame observations without tracking; confidence is
+not severity. `Demo.md` documents the exact class scale, limits and acceptance
+evidence. This scoped demonstration does not satisfy production RBAC or roll-grade
+requirements. No detections does not prove defect-free fabric.
 
 | Role | Primary goals | Allowed capabilities |
 |---|---|---|

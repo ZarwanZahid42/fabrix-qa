@@ -2,7 +2,7 @@
 
 FabriX-QA is a website-based final-year project for AI-assisted textile inspection. The planned system processes fabric video frame by frame, detects defects with YOLOv8, classifies holes/stains/weave errors/pattern breaks with a CNN, flags anomalies with an autoencoder, generates localization heatmaps, calculates an auditable four-point roll score and A/B/C/D grade, estimates yield loss, streams live evidence to a role-gated dashboard, and sends SMS/email alerts.
 
-**Current status:** foundation scaffold, offline dataset preprocessing, Colab training and a supplied baseline-v2 prototype detector. Image inference and annotated file-video processing now run with `ai/models/best.pt`; live camera/ROI, fused AI and website product features remain unimplemented. See `ai/models/README.md` for commands, exact validation metrics and limitations, `docs/Memory.md` for evidence/provenance gaps, and `ai/datasets/README.md` for data inventory.
+**Current status:** a working local end-to-end prototype: upload an image/video on the single Next.js page → FastAPI → trained baseline-v2 detector → annotated media and provisional grade. See [the demo runbook](docs/Demo.md) for exact two-terminal commands, real samples, API contract and limits. Scores are explicitly class-based placeholders, not validated four-point roll grades. Live camera/ROI, fused AI, auth, databases, alerts and the full role-gated dashboard remain unimplemented. See `ai/models/README.md` for exact metrics/limitations, `docs/Memory.md` for verification and provenance gaps, and `ai/datasets/README.md` for data inventory.
 
 ## Technology baseline
 

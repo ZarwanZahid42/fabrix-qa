@@ -20,7 +20,12 @@ from ai.inference.run_detection import DEFAULT_WEIGHTS, FabricDetector, annotate
 
 
 def process_video(
-    source: Path, output: Path, detector: FabricDetector | None = None
+    source: Path,
+    output: Path,
+    detector: FabricDetector | None = None,
+    *,
+    max_frames: int | None = None,
+    max_pixels: int | None = None,
 ) -> dict:
     """Load once, process one frame at a time, preserve frame rate and dimensions."""
     source, output = Path(source).resolve(), Path(output).resolve()
@@ -28,8 +33,9 @@ def process_video(
         raise FileNotFoundError(source)
     if output.exists() or source == output:
         raise FileExistsError(output)
-    if output.suffix.lower() not in (".mp4", ".avi"):
-        raise ValueError("Use .mp4 (mp4v) or .avi (MJPG) output")
+    codecs = {".mp4": "mp4v", ".avi": "MJPG", ".webm": "VP80"}
+    if output.suffix.lower() not in codecs:
+        raise ValueError("Use .mp4 (mp4v), .avi (MJPG) or .webm (VP8) output")
     detector = detector if detector is not None else FabricDetector()
     capture = cv2.VideoCapture(str(source))
     writer = None
@@ -52,7 +58,7 @@ def process_video(
         output.parent.mkdir(parents=True, exist_ok=True)
         staging = Path(tempfile.mkdtemp(prefix="video_stage_", dir=output.parent))
         partial = staging / output.name
-        codec = "mp4v" if output.suffix.lower() == ".mp4" else "MJPG"
+        codec = codecs[output.suffix.lower()]
         writer = cv2.VideoWriter(
             str(partial), cv2.VideoWriter_fourcc(*codec), fps, (width, height)
         )
@@ -60,6 +66,13 @@ def process_video(
             raise OSError(f"Video encoder {codec} unavailable; staging: {staging}")
         with (staging / "frames.jsonl").open("x", encoding="utf-8") as log:
             while ok:
+                if max_frames is not None and frames >= max_frames:
+                    raise ValueError("Video exceeds the frame limit")
+                if (
+                    max_pixels is not None
+                    and frame.shape[0] * frame.shape[1] > max_pixels
+                ):
+                    raise ValueError("Video exceeds the frame pixel limit")
                 if frame.shape[:2] != (height, width):
                     raise ValueError("Frame dimensions changed mid-stream")
                 detections = detector.predict(frame)

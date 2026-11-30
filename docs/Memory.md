@@ -10,12 +10,12 @@
 |---|---|
 | Date | 2026-09-13 |
 | Branch observed | `features/zarwan` tracking `origin/features/zarwan` |
-| Active stage | Phase 2 detector prototype training complete: supplied v2 adopted; scoped Phase 3 file-video inference implemented; full phase exit gates and Phase 1 product decisions remain open |
-| Product implementation | Offline preprocessing, trained detector image inference and annotated file-video processing; website product features and live camera integration not started |
-| Next task | Review prototype outputs; obtain Colab run metadata to reconcile provenance, gather independent real edge examples, and define ROI/live-frame integration contracts before backend integration |
+| Active stage | Supplied v2 detector plus scoped Phase 3/4 local end-to-end demo verified; full phase exit gates and Phase 1 product decisions remain open |
+| Product implementation | Offline preprocessing, image/file-video detector, provisional grading, FastAPI upload/results API and one working Next.js results page |
+| Next task | Zarwan reviews the uncommitted demo diff and rehearses with independent real samples; then validate standard/buyer grading policy and physical/temporal counting before extending to live roll inspection; obtain outstanding Colab provenance |
 | Team/product constraint | Two-person student team; website only; one FastAPI backend |
 
-The repository contains a minimal buildable Next.js shell, a FastAPI health bootstrap with one real smoke test, local Docker Compose topology, pinned requirements, an offline dataset preprocessing pipeline, prototype YOLO image/file-video inference with tests, and six living documentation files. It does **not** contain authentication, database models/migrations, live camera capture/ROI, CNN/autoencoder fusion, scoring, grading, alerts, reports or dashboard product features.
+The repository now contains a verified loopback-only upload → real YOLO detection → provisional grading → browser results prototype, plus offline preparation/training tooling and the original Docker scaffold. See `docs/Demo.md` for exact run commands, API contract and limits. It does **not** contain authoritative size/area-based four-point scoring, physical-roll tracking/deduplication, authentication, database models/migrations, live camera/ROI, CNN/autoencoder fusion, heatmaps, alerts, reports or the full role-gated dashboard. Demo points/grades are explicitly placeholders, not quality certification.
 
 ## What is built now
 
@@ -33,19 +33,19 @@ The repository contains a minimal buildable Next.js shell, a FastAPI health boot
 ### Frontend
 
 - Next.js App Router shell with React, Tailwind CSS, and Recharts dependencies.
-- Minimal root layout and landing page exist only to make the scaffold buildable.
+- Root `/` is a working single-page upload/results demo with real annotated image/video, confidence/box/frame table, class breakdown, provisional grade and empty/loading/error states. Browser image success, full video playback and corrupt-image error were checked.
 - Planned dashboard/auth pages from the earlier scaffold remain non-functional placeholder views.
-- Shared API/auth/WebSocket utility files are purpose-only comments.
-- No Node.js backend, Socket.IO, state library, auth behavior, charts, or production UI is implemented.
+- `lib/analysis.ts` implements typed, runtime-validated multipart requests to `NEXT_PUBLIC_API_URL`; legacy auth/WebSocket utilities remain placeholders. Two additional local parser tests exist.
+- No Node.js backend, Socket.IO, state library, auth behavior, charts, or production role UI is implemented. Next's automatic agent-rule generation is disabled to preserve the human-maintained root instructions.
 
 ### Backend
 
-- FastAPI application bootstrap exposes only a basic health endpoint.
+- FastAPI exposes `/health`, synchronous `POST /api/analyze` and restricted `GET /api/results/{analysis_id}/{filename}` for completed annotated PNG/WebM media, with loopback CORS allowlisting.
 - `tests/test_health.py` boots the application with FastAPI TestClient and verifies `/health` returns HTTP 200 plus the exact service-status payload; this prevents pytest exit code 5 while preserving a useful smoke contract.
 - The TestClient dependency is explicitly pinned as `httpx2==2.12.0`, verified for the currently resolved Starlette 1.6.0. Runtime verification confirms TestClient uses `httpx2`; `httpx==0.28.1` is also installed independently through FastAPI-Mail's requirements.
 - `backend/venv` is a local Python 3.12.13 environment with the pinned backend requirements installed and `pip check` passing. It is ignored by Git.
 - `app/api`, `core`, `models`, `schemas`, `services`, and `websockets` exist.
-- All feature modules are purpose-only comments; there are no routers, models, schemas, services, database connections, JWT helpers, or WebSocket manager yet.
+- Typed analysis/detection schemas, demo grading and upload orchestration are implemented with tests. All unrelated feature modules, database connections, JWT helpers and WebSocket management remain placeholders. Backend invokes the separate AI venv as a bounded private subprocess, not a second network service or queue.
 - Backend Dockerfile targets Python 3.12.
 
 ### AI and edge
@@ -54,8 +54,8 @@ The repository contains a minimal buildable Next.js shell, a FastAPI health boot
 - `ai/venv` is a separate local Python 3.12 environment with the complete pinned AI/CV stack installed and `pip check` passing. The 2026-09-05 run reports Python 3.12.14; prior setup verification reported 3.12.13. This task did not install or upgrade dependencies or runtimes. The environment is ignored by Git.
 - The default Windows/PyPI install was verified as CPU-only: PyTorch `2.13.0+cpu`, torchvision `0.28.0+cpu`, `torch.version.cuda is None`, and CUDA is unavailable. OpenCV 5.0.0, Ultralytics 8.4.133, and Albumentations 2.0.8 import together.
 - Baseline v2 is now supplied at `ai/models/best.pt` with `validation_metrics.json`, and is the adopted prototype detector. Exact report mAP50 is 0.7397368457536011 and mAP50-95 is 0.46414946906810284. Checkpoint loading and real image/video inference are verified locally. The Colab notebook remains the training entry point; local training runners and live ROI patch extraction remain placeholders. Historical v1 infinite loss is not diagnosed by successful v2 inference.
-- `ai/inference/run_detection.py` provides shared checkpoint loading, exact nine-class-map checks, BGR frame inference, original-pixel boxes and image annotation. `edge/stream_handler.py` uses it for bounded every-frame file-video annotation, verified encoding, per-frame logs and model provenance. ROI selection, live capture/reconnect, tracking and backend integration remain placeholders.
-- Five local raw datasets contain 96,885 training candidate source images (plus two excluded TILDA reference images). The AITEX-tiled real baseline has 156,371 outputs. A disclosed, verified 390-image synthetic train-only extension brings the active total to 156,761: 5,025 semantic detector images, 151,734 unchanged ZJU anomaly images and two classification-only positives. AITEX still has 530 outputs (528 detector tiles/copies plus two untiled classification-only strips). Raw/generated payloads, weights, inference outputs and recovery archives remain ignored by Git. The supplied v2 checkpoint/report are local; complete Colab run metadata/logs and v1 artifacts are not. Scoring logic and live camera processing do not exist.
+- `ai/inference/run_detection.py` provides shared checkpoint loading, exact nine-class-map checks, BGR frame inference, original-pixel boxes and image annotation. `edge/stream_handler.py` uses it for bounded every-frame file-video annotation, verified encoding, per-frame logs and model provenance; VP8/WebM now supports browser playback. `ai/inference/analyze_upload.py` bridges the FastAPI demo to these existing entry points. ROI, live capture/reconnect and tracking remain placeholders.
+- Five local raw datasets contain 96,885 training candidate source images (plus two excluded TILDA reference images). The AITEX-tiled real baseline has 156,371 outputs. A disclosed, verified 390-image synthetic train-only extension brings the active total to 156,761: 5,025 semantic detector images, 151,734 unchanged ZJU anomaly images and two classification-only positives. AITEX still has 530 outputs (528 detector tiles/copies plus two untiled classification-only strips). Raw/generated payloads, weights, inference outputs and recovery archives remain ignored by Git. The supplied v2 checkpoint/report are local; complete Colab run metadata/logs and v1 artifacts are not. Only provisional demo scoring exists; live camera processing does not.
 - `ai/preprocessing/synthetic_defects.py` implements seeded crease, edge_damage and foreign_object appearance proxies using original normal training backgrounds, with exact support masks, YOLO boxes and explicit synthetic/background provenance. It can preview, generate, verify and grow configurable quotas without changing existing real data. Native ZJU remains anomaly-only; only explicitly tagged derivatives receive semantic labels from the procedural insertion.
 
 ### Documentation
@@ -83,6 +83,8 @@ The repository contains a minimal buildable Next.js shell, a FastAPI health boot
 | 2026-08-29 | Feature placeholders contain no logic; only minimal framework bootstraps run | The task is scaffold-only while CI/build smoke checks still need valid entry points |
 | 2026-08-30 | Keep separate `backend/venv` and `ai/venv` environments | Backend web/test dependencies and the large AI/CV stack have different lifecycles and must not be mixed |
 | 2026-09-03 | Restore `httpx2==2.12.0` for Starlette 1.6.0 TestClient | The original pin was correct; upstream documentation, installed source, and runtime verification confirm HTTPX2 is the intended adapter. The 2026-09-02 replacement was mistaken; FastAPI-Mail separately requires HTTPX |
+| 2026-09-13 | Authorize local-only demo-v1 grading and one upload/results page, with no auth, roles, navigation or alerts | Explicit user scope proves detection → grade → display without pretending production four-point validation is complete |
+| 2026-09-13 | Preserve separate environments using one bounded AI child process per synchronous request | Avoids mixing heavy dependencies or adding an HTTP service/queue; model reload cost accepted for the short-file demo |
 
 ## Dependency baselines
 
@@ -111,7 +113,92 @@ precise localization ground truth. The following product decisions remain open:
 4. Review the documented dataset limitations, missing source license/version records, and unseen-roll evaluation policy before model claims.
 5. Choose evaluation hardware and measurable targets.
 6. Finalize data contracts, schemas, state lifecycles, WebSocket envelope, and security/session model.
-7. Create/test dashboard wireframes before implementing pages.
+7. Review the implemented local upload/results screen; design and usability-test the future role dashboard separately.
+
+## 2026-09-13 — Verified end-to-end local demo
+
+### Built and decisions
+
+- Added `backend/app/schemas/analysis.py`, `app/services/analysis_service.py`,
+  `app/api/analyze.py`; implemented `grading_engine.py` and registered the router
+  plus CORS in `app/main.py`. Health payload remains unchanged.
+- `grade_roll` validates detector-shaped class/confidence/xyxy observations,
+  returns total_points, grade, defect_count, per-class count/points, policy and
+  provisional flag. **Placeholder demo-v1** points: weave_error/crease=1;
+  stain/foreign_object/pattern_break=2; unmapped reserved buckets=3;
+  hole/edge_damage=4. Raw total **A 0–4, B 5–9, C 10–19, D ≥20**.
+  Confidence is not severity, boxes are not physical measurements and video
+  observations are not deduplicated. This does not implement a textile standard.
+- API accepts multipart `file` at `POST /api/analyze`. Response includes scored
+  `detections` (class_id/name, confidence, original-pixel xyxy, frame/time where
+  applicable), total/grade/count/class breakdown, analysis_id/media_type,
+  annotated_url, model_sha256, frames_processed, counting_basis, policy and warnings.
+  `GET /api/results/{id}/annotated.png|annotated.webm` serves only completed output,
+  not raw uploads/logs/weights. See `Demo.md` for complete error/limit contract.
+- Added private `ai/inference/analyze_upload.py`; calls the existing image/video
+  functions using the AI venv. Extended video output with VP8/WebM and runtime
+  frame/pixel limits; retained existing CLI codecs and no-overwrite checks.
+- Limits: 25 MiB; image 16 MP; video 30 seconds/300 frames/1080p pixel budget;
+  5,000 video observations; one analysis per backend process; worker timeout
+  120 seconds, browser timeout 150 seconds. No queue/auth/database introduced.
+  Failed and successful local artifacts are retained under ignored `artifacts/demo`;
+  retention automation and production ingress protections remain absent.
+- Replaced only the root page with upload, actual annotation, evidence table,
+  class counts, grade and honest busy/empty/error states. Existing scaffold routes
+  remain untouched and unlinked; no multi-page navigation was added.
+  Browser fetch uses `NEXT_PUBLIC_API_URL`; optional frontend env template added.
+- Updated all six living docs, README/model card and env comments; added `Demo.md`
+  as the exact two-terminal runbook. No dependency install/version change, training,
+  dataset mutation, commit, push or protected-branch/settings change.
+
+### Verification and fixes
+
+- Real checkpoint tests and browser requests used the unchanged v2 SHA-256
+  `d13aa10c5d724a8e5b431855ff241b4bd3dbf4ce17fb1f26cdb95e1939b8e376`.
+- Real TILDA validation image `tilda_400_3bbae27482699754e661.jpg`: one stain,
+  confidence ~0.91234, 2 provisional points/A; the browser displayed the matching
+  box/label, confidence table and grade via actual FastAPI fetch/CORS.
+- Real-image validation slideshow: 28 frames, 640×640, 4 FPS; 26 observations,
+  52 points/D. Browser decoded and played the generated 7-second WebM to the end
+  without a media error; inspected hole and pattern_break boxes/labels. This is
+  a smoke test on repeated real validation images, not factory footage, a fresh
+  held-out accuracy evaluation, or an independent physical-roll grade.
+- Browser corrupt `.jpg` upload returned a readable rejection and re-enabled
+  controls; no local path/traceback was exposed. Added a real-worker rejection test.
+- Fixed initial pytest temp-directory permission errors by choosing a unique
+  workspace `--basetemp`, not by weakening tests. Fixed Next lint's internal-link
+  requirement. Next dev generated two new nested agent-rule files; removed only
+  those tool-generated files and set `agentRules: false`, preserving root AGENTS.
+- Frontend lint, TypeScript/production build and two parser tests passed locally
+  under Node 24.18.0. Repository/CI baseline remains Node 22; no claim of a new
+  hosted CI run. Existing five inference boundary/IO regression tests passed.
+- Final backend suite: **24 passed** with `FABRIX_REAL_TESTS=1` (real image,
+  real video and corrupt-image rejection included). Default CI mode has 21 fast
+  tests and three explicit integration skips because weights/data/AI venv are
+  ignored. Ruff and Black passed (32 backend files); both environments' `pip check`
+  passed. Shared worker/video files passed Ruff; five inference regression tests
+  and two frontend parser tests passed. Final frontend lint/build passed.
+- Black's default multiprocessing invocation stalled locally; cancelled that
+  invocation and reran successfully with `BLACK_NUM_WORKERS=1` and workspace
+  cache. Runbook records these settings. A proposed Node default-module CLI flag
+  was unsupported by this installed runtime; removed it from the runbook and
+  reran the parser tests successfully. The original module-type inference notice
+  is non-failing and documented, not hidden or solved by changing package semantics.
+- `git diff --check` passed; only normal Windows LF/CRLF conversion notices were
+  emitted. Model SHA-256 is unchanged. Work remains uncommitted on
+  `features/zarwan`; no CI/branch protection settings were changed or hosted run
+  claimed. Two tool-generated nested instruction files were the only removed
+  files; they were not pre-existing user data and Next can regenerate them if
+  automatic rule generation is re-enabled.
+
+### Remaining scope
+
+Review this uncommitted feature-branch diff and rehearse the local demo. Scoring
+still needs named-standard/buyer validation, physical measurement and temporal
+deduplication before real roll claims. Authentication/RBAC, live ROI/camera,
+persistence, fused AI/heatmaps, alerts/reports and hardened deployment remain
+pending. V2 rare-class/provenance limitations are unchanged. GitHub required-check
+ruleset configuration remains manual and was not inspected or modified here.
 
 Do not start unrelated feature implementation merely because placeholder modules exist.
 

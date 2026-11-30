@@ -1,11 +1,22 @@
 # FabriX-QA Website Design Specification
 
 **Version:** 1.0 design baseline
-**State:** Direction approved; UI not implemented
-**Last updated:** 2026-08-29
+**State:** Single-page local demo implemented; role-gated product design below remains a target
+**Last updated:** 2026-09-13
 **Platform:** Website only, optimized for factory desktops and wall/line monitors
 
 ## 1. Experience principles
+
+Implemented demo at `/`: dark navy/cyan, one file-upload panel next to real annotated
+image or playable video, followed by a prominent letter grade, point/observation
+counts, class breakdown and confidence/box/frame evidence table. Explicit local
+prototype and provisional-grading disclosures appear before and after analysis.
+The page has empty, selected, analyzing, success, no-detection and error states;
+controls are labeled, focus is visible, motion respects reduced-motion preferences,
+and CSS stacks panels at narrower browser widths. No auth, sidebar, role navigation,
+heatmaps or charts are claimed. Image success and full WebM playback were verified
+in the browser; no formal accessibility or role usability audit is claimed.
+See `Demo.md` for policy/limits. The product design that follows remains future work.
 
 1. **State in three seconds:** an operator should identify line status, current roll grade, new critical defects, and connection health at a glance.
 2. **Evidence before decoration:** defect crop, heatmap, confidence, score contribution, timestamp, and source context stay close together.

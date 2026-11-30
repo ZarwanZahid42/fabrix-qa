@@ -5,6 +5,11 @@ by Zarwan and the default model for image and file-video inference going forward
 Prototype detector training is complete; this is not a production acceptance or
 completion of the CNN/autoencoder/fusion pipeline. Weights remain Git-ignored.
 
+The same unchanged checkpoint now powers the local FastAPI upload → provisional
+grading → Next.js results demo. See `docs/Demo.md` for commands, API limits and
+honest scoring caveats. Annotated video is returned as browser-playable VP8/WebM;
+this integration adds no training or model-quality claim.
+
 ## Artifact identity and provenance
 
 - File: `ai/models/best.pt`, 6,252,970 bytes.
