@@ -366,13 +366,16 @@ run artifacts or final-test scores. Infinite box loss was reported at epochs
 20, 28, 31, 35 and 38–43. Do not treat v1's Drive best.pt as the final model;
 preserve it as historical evidence and supersede it only after a validated v2 run.
 
-The repo notebook now consistently defines/uses `DATASET_ZIP_PATH`, including
-extraction and run metadata, matching the user's manual Colab correction. It
-labels future runs v2; the supplied prototype is now adopted, but **every-epoch
-GPU loss stability is not independently verified**. For another run, re-upload the
-revised dataset ZIP and use a fresh extraction. AMP/optimizer settings were not
-changed speculatively. Logs and a failing-batch/runtime reproduction are needed
-before claiming the infinite-loss issue is fixed.
+The repo notebook (`ai/training/colab_train_yolo.ipynb`) now consistently defines/uses
+`DATASET_ZIP_PATH` and has been updated (2026-12-01) to a **baseline v3 candidate**:
+it labels new runs `baseline_v3_...`, updates dataset-as-of metadata to `2026-12-01`,
+supports v3 `train: detector_train.txt` (enforcing zero `weak_full_image` rows),
+verifies that `run_metadata.json`, `results.csv`, `args.yaml`, and `pip-freeze.txt`
+are saved to `RUN_DIR` on Google Drive and prints their exact Drive paths at the
+end, and keeps AMP (`amp=True`) and `AdamW` optimizer settings unchanged. The
+supplied v2 prototype remains the active local checkpoint until a fresh v3 dataset
+ZIP is built and trained; **every-epoch GPU loss stability is still not
+independently verified** without archived Colab logs.
 
 ## Disclosed synthetic defect augmentation
 

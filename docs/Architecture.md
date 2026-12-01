@@ -184,29 +184,31 @@ negative sampling changes evaluation prevalence. These limitations must inform
 subsequent training experiments and reported metrics; tiling is not a measured
 accuracy improvement yet.
 
-### 4.2.2 Manual Colab training workflow (v2 prototype supplied)
+### 4.2.2 Manual Colab training workflow (v2 prototype supplied; v3 candidate notebook ready)
 
 `ai/training/colab_train_yolo.ipynb` remains the baseline training entry point.
 It installs standard Ultralytics 8.4.133 and PyYAML 6.0.3 in Colab while retaining
 the runtime's CUDA PyTorch/torchvision stack; local headless/CPU requirements are
 not installed into Colab. No local dependency graph changes are required.
 The notebook extracts a user-supplied Drive ZIP to local runtime storage,
-validates semantic labels and manifest/split provenance, and writes a separate
-runtime YAML to replace the original Windows dataset path without changing data.
+validates semantic labels and manifest/split provenance, supports v3
+`train: detector_train.txt` (rejecting any `weak_full_image` leakage and writing
+a resolved `detector_train_colab.txt` runtime list) alongside legacy
+`train: images/train`, and writes a separate runtime YAML without changing data.
 It preserves all nine stable IDs and prints absent classes as such.
 
-COCO-pretrained YOLOv8n fine-tunes on all semantic train images (including
-disclosed synthetic and weak-label samples), selecting checkpoints on validation
-only. Test data is inventoried, not evaluated or tuned against. Run-specific
-checkpoints, configuration, hashes, runtime versions and metrics persist on Drive;
-the export cell also copies the best checkpoint to the requested top-level
-`FabriX-QA/best.pt`, preserving any prior copy. Local `train_yolo.py` intentionally
-remains comment-only until a local/automated runner is requested. Notebook
-preflight checks are not GPU execution, measured accuracy or a trained artifact.
-Zarwan reports v1 completion with intermittent infinite box loss; actual run
-artifacts and a GPU reproduction remain needed to diagnose it. The notebook
-standardizes the Drive ZIP variable as `DATASET_ZIP_PATH`, labels new runs v2,
-and leaves AMP/optimizer settings unchanged rather than asserting a guessed fix.
+COCO-pretrained YOLOv8n fine-tunes on the configured semantic training list,
+selecting checkpoints on validation only. Test data is inventoried, not evaluated
+or tuned against. Run-specific checkpoints, `run_metadata.json`, `results.csv`,
+`args.yaml`, `pip-freeze.txt`, and `validation_metrics.json` persist on Drive and
+have their exact Drive paths verified and printed in the final export cell, which
+also copies the best checkpoint to top-level `FabriX-QA/best.pt` while preserving
+any prior copy. Local `train_yolo.py` intentionally remains comment-only until a
+local/automated runner is requested. Notebook preflight checks are not GPU
+execution, measured accuracy or a trained artifact. The notebook standardizes the
+Drive ZIP variable as `DATASET_ZIP_PATH`, labels new runs `baseline_v3_...`
+(`notebook_dataset_as_of: "2026-12-01"`), and leaves AMP (`amp=True`) and `AdamW`
+optimizer settings unchanged rather than asserting a guessed stability fix.
 
 On 2026-09-13, Zarwan supplied v2 best.pt and its validation JSON; the model is
 adopted for prototype development after real image/file-video smoke verification.
