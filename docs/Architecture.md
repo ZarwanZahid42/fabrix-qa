@@ -1,8 +1,8 @@
 # FabriX-QA Architecture
 
-**Version:** 1.7
-**State:** Target architecture plus implemented local detector/grading/upload-results prototype
-**Last updated:** 2026-09-13
+**Version:** 1.8
+**State:** Target architecture plus implemented local detector/grading/upload-results prototype and v3 dataset/evaluation preparation tooling
+**Last updated:** 2026-12-01
 
 ## 1. Architectural principles
 
@@ -70,10 +70,11 @@ edge placement, concurrency and persistence remain open, not decided by this dem
 | `backend/app/services/` | Grading, yield, notifications, reports | Provisional demo grading and subprocess orchestration; other services placeholders |
 | `backend/app/websockets/` | Authenticated live-event connections | Purpose-only placeholders |
 | `ai/datasets/` | Dataset instructions/manifests; raw and processed data are ignored | Five local sources audited; separate semantic and anomaly outputs |
+| `ai/evaluation/` | Offline checkpoint evaluation, confusion matrices, and per-source breakdown | `confusion_matrix.py` implemented (`val` default, opt-in `--include-test`, outputs under ignored `artifacts/`) |
 | `ai/training/` | Reproducible model training entry points | Colab notebook and offline tests; local runners remain placeholders |
 | `ai/inference/` | Detector entry point; future fused inference and heatmaps | Shared prototype detector, image CLI and real/mock verification; fusion/heatmaps still placeholders |
 | `ai/models/` | Model documentation; weights are ignored | Supplied v2 best.pt, validation JSON and model card |
-| `ai/preprocessing/` | Offline annotation conversion, letterboxing, augmentation and verification | Dataset builder and regression tests; live ROI integration remains a placeholder |
+| `ai/preprocessing/` | Offline annotation conversion, letterboxing, augmentation, source audit, and verification | Config-driven dataset builder (`SOURCE_REGISTRY`), MVTec physical remap, `audit_sources.py`, weak-free balanced `detector_train.txt`, and 27 regression tests; live ROI integration remains a placeholder |
 | `edge/` | Frame processing and future camera/ROI integration | Every-frame file-video annotation implemented; live camera/ROI still placeholders |
 | `docker/` | Local Compose topology and database init hooks | Infrastructure scaffold |
 | `docs/` | Living product, architecture, rules, phases, design, memory | Initial baseline |
@@ -105,19 +106,39 @@ A frame contract should contain frame ID, capture time, line/camera/roll IDs, RO
 
 The CNN architecture, heatmap technique, and fusion rule remain open until dataset experiments. Training and inference transforms must share a versioned contract.
 
-### 4.2.1 Implemented offline dataset preparation
+### 4.2.1 Implemented offline dataset preparation and evaluation
 
 The user authorized dataset preparation before the rest of Requirements & Design
-is complete. `ai/preprocessing/build_dataset.py` reads the five actual local
-sources, validates and hashes source pixels/annotations, groups exact duplicates
-before an 80/10/10 source-image split, prepares 640x640 inputs and applies seeded
-training-only Albumentations transforms. AITEX alone uses native 256x256 tiles
-with stride 192, positive-mask coverage and capped sampled backgrounds. Tile
-coordinates and copies inherit the strip's split; other sources retain their
-existing full-image transforms. This is offline tooling, not live inference.
+is complete. `ai/preprocessing/build_dataset.py` uses a declarative `SOURCE_REGISTRY`
+(`--extra-sources`) with adapters for folder-classified, YOLO-box, AITEX-mask,
+ZJU-XML, and MVTec-subtype sources, validates and hashes source pixels/annotations,
+groups exact duplicates before an 80/10/10 source-image split, prepares 640x640
+inputs, and applies seeded training-only Albumentations transforms. AITEX alone
+uses native 256x256 tiles with stride 192, positive-mask coverage and capped
+sampled backgrounds. Tile coordinates and copies inherit the strip's split;
+other sources retain their existing full-image transforms. The planned CC0 Kaggle
+Fabric Stain Dataset (`priemshpathirana`) has not been downloaded yet, so extra
+source adapters have only been verified against stand-in unit-test fixtures. This
+is offline tooling, not live inference.
 
-`processed/data.yaml` serves the semantic detector (rmshashi, AITEX, TILDA,
-MVTec carpet/grid). `processed/anomaly/data.yaml` serves ZJU binary localization;
+For v3 dataset builds (into a fresh output directory; legacy `processed/` was left
+untouched), `data.yaml` sets `train: detector_train.txt`, which excludes `rmshashi`
+`weak_full_image` labels and `classification_only` strips while retaining `rmshashi`
+in `classification_{train,val,test}.jsonl`. `detector_train.txt` also caps per-class
+counts to `ceil(min_populated_priority * max_class_multiple)` (default `2.0`),
+preferring real unaugmented originals first and interleaving round-robin across
+sources (`detector-train-balance.json`). MVTec `carpet`/`grid` subtypes map to
+their physical classes (`thread -> weave_error`, `hole -> hole`,
+`metal_contamination`/`glue -> foreign_object`, `color -> stain`), while `cut`,
+`bent`, and `broken` default to detector exclusion (`--mvtec-map`, retained in
+`source-manifest.jsonl`), leaving **`pattern_break` with zero real samples** until
+a printed-pattern source is added. `ai/preprocessing/audit_sources.py` checks
+cross-source exact `pixel_sha256` duplicates and enforces minimum independent
+source diversity (`--min-sources`). `ai/evaluation/confusion_matrix.py` computes
+offline `val` (and opt-in `--include-test`, never `train`) per-class and per-source
+confusion matrices, P/R/F1, and 101-point AP50/AP50-95 into ignored `artifacts/`.
+
+`processed/anomaly/data.yaml` serves ZJU binary localization;
 Native ZJU data is excluded from semantic detector/classifier training. Explicitly
 tagged procedural derivatives may use original ZJU normal training backgrounds;
 their semantic label comes from the inserted defect, not ZJU's binary annotation.
@@ -147,14 +168,17 @@ Stable taxonomy, original source labels, researched mappings, annotation repair
 decisions and output verification are documented in `ai/datasets/README.md`.
 The dataset taxonomy includes foreign_object, crease and edge_damage alongside
 the four product categories; no automatic production grading policy for these
-extra categories is implemented. MVTec pattern_break is a texture-anomaly proxy.
+extra categories is implemented. In the pre-v3 build, MVTec subtypes acted as a
+coarse `pattern_break` proxy; in v3 builds, MVTec maps to physical defect classes
+and `pattern_break` has zero real samples until printed-pattern data is added.
 Raw SHA-256, decoded-pixel SHA-256, annotation hashes, native split metadata,
 parent IDs, split membership, transforms and augmentation seeds remain in the
 ignored manifests. No raw data or models are committed.
 
 Exact duplicate isolation does not prove unseen-roll generalization. Custom
 splits are not official ZJU/MVTec benchmark splits. Full-image rmshashi labels
-are weak localization. AITEX tiling now avoids full-strip detail loss, but
+are weak localization and are excluded from v3 `detector_train.txt` while retained
+for classification manifests. AITEX tiling now avoids full-strip detail loss, but
 overlapping tiles are correlated, rare classes remain sparse, and curated
 negative sampling changes evaluation prevalence. These limitations must inform
 subsequent training experiments and reported metrics; tiling is not a measured

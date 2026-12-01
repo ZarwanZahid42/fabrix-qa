@@ -1,7 +1,7 @@
 # FabriX-QA Development Phases
 
-**Last updated:** 2026-09-13
-**Current state:** Prototype v2 detector plus verified local upload → detection → provisional grading → single-page results; scoped Phase 3/4 work complete, full phase exit gates and Phase 1 product decisions remain open
+**Last updated:** 2026-12-01
+**Current state:** v3 dataset/evaluation pipeline tooling (Tasks 1–5) implemented on top of prototype v2 detector and verified local demo; v3 dataset rebuild, extra stain/printed-pattern data acquisition, retraining, and full phase exit gates remain open
 **Legend:** `[ ]` not complete, `[x]` complete
 
 A checkbox is complete only when its artifact exists, relevant verification passes, and Memory plus affected docs reflect reality.
@@ -68,7 +68,8 @@ A checkbox is complete only when its artifact exists, relevant verification pass
 - [x] Train and adopt YOLOv8n baseline v2 for the prototype, with supplied checkpoint/validation report, exact class-map verification and real image/video smoke inference. Further tuning and production acceptance remain separate.
 - [x] Implement shared checkpoint-backed image inference and annotated local file-video processing; verify actual boxes visually, frame accounting/FPS and five boundary/IO tests.
 - [x] Implement and verify disclosed train-only synthetic crease/edge_damage/foreign_object augmentation: 390 tagged examples, exact insertion-mask YOLO boxes, real-data/held-out preservation checks, configurable reproducible quotas and 19 passing preprocessing regression tests. See Memory and dataset README for counts and verification scope.
-- [ ] Compare a real-only strong-label baseline against a controlled synthetic-augmentation ablation on identical real held-out sets; disclose proxy/domain bias and scarce independent rare-class evidence.
+- [x] Implement v3 dataset/evaluation preparation tooling (Tasks 1–5): offline per-class/per-source confusion-matrix evaluator (`ai/evaluation/confusion_matrix.py`), MVTec physical-subtype remap with configurable `cut`/`bent`/`broken` detector exclusion (leaving `pattern_break` with zero real samples), config-driven `SOURCE_REGISTRY` (`--extra-sources`, tested on stand-in fixtures because Kaggle Fabric Stain Dataset is not yet downloaded), cross-source exact-duplicate and diversity auditor (`ai/preprocessing/audit_sources.py`), and `rmshashi` weak-box detector exclusion plus class-balance caps (`detector_train.txt`); pass 28 offline AI unit tests (`1` evaluation + `27` preprocessing), Ruff, and Black. No v3 dataset rebuild, retraining, or accuracy improvement is claimed yet.
+- [ ] Rebuild the v3 dataset into a fresh output directory (optionally after downloading vetted stain and printed-pattern sources), run v3 Colab training, and compare a real-only strong-label baseline against a controlled synthetic-augmentation ablation on identical real held-out sets; disclose proxy/domain bias and scarce independent rare-class evidence.
 - [ ] Select and train the CNN classifier architecture.
 - [ ] Train and calibrate the convolutional autoencoder anomaly model.
 - [ ] Select and validate the heatmap/localization method.
