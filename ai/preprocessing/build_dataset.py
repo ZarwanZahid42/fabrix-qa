@@ -57,9 +57,45 @@ AITEX = {
     "036": ("weft_crack", "weave_error"),
 }
 TILDA = {0: "hole", 1: "foreign_object", 2: "stain", 3: "weave_error"}
+# Single authoritative MVTec carpet/grid subtype taxonomy. Subtypes mapped to
+# None (cut, bent, broken by default) stay in source-manifest.jsonl with full
+# raw_label and hash provenance, but are excluded from detector outputs unless
+# explicitly enabled via resolve_mvtec_taxonomy / --mvtec-map SUBTYPE=CLASS.
+MVTEC_TAXONOMY: dict[str, str | None] = {
+    "good": "normal",
+    "thread": "weave_error",
+    "hole": "hole",
+    "metal_contamination": "foreign_object",
+    "glue": "foreign_object",
+    "color": "stain",
+    "cut": None,
+    "bent": None,
+    "broken": None,
+}
+MVTEC_CONFIGURABLE_SUBTYPES = ("cut", "bent", "broken")
 SOURCES = ["rmshashi_fabric_defect", "aitex", "tilda_400", "zju_leaper", "mvtec_ad"]
 SPLITS = ("train", "val", "test")
 AITEX_TILING = {"size": 256, "stride": 192, "backgrounds_per_positive": 0.25}
+
+
+def resolve_mvtec_taxonomy(
+    overrides: dict[str, str | None] | None = None,
+) -> dict[str, str | None]:
+    """Validate and merge optional MVTec subtype overrides (e.g. cut/bent/broken)."""
+    mapping = dict(MVTEC_TAXONOMY)
+    if not overrides:
+        return mapping
+    valid_targets = set(NAMES) | {"normal"}
+    for subtype, raw_target in overrides.items():
+        if subtype not in MVTEC_TAXONOMY:
+            raise ValueError(f"Unknown MVTec subtype in override: {subtype}")
+        target = None if raw_target in (None, "exclude", "none") else raw_target
+        if target is not None and target not in valid_targets:
+            raise ValueError(
+                f"Invalid MVTec target class '{raw_target}' for subtype '{subtype}'"
+            )
+        mapping[subtype] = target
+    return mapping
 
 
 def digest(data: bytes) -> str:
@@ -243,8 +279,11 @@ def read_yolo(path: Path, width: int, height: int) -> tuple[list, list[int]]:
     return boxes, classes
 
 
-def scan_sources(raw: Path) -> list[dict[str, Any]]:
+def scan_sources(
+    raw: Path, mvtec_overrides: dict[str, str | None] | None = None
+) -> list[dict[str, Any]]:
     """Inspect actual structures before any image conversion; retain raw labels."""
+    mvtec_map = resolve_mvtec_taxonomy(mvtec_overrides)
     records: list[dict[str, Any]] = []
 
     def add(source: str, path: Path, label: str, **extra: Any) -> None:
@@ -376,6 +415,9 @@ def scan_sources(raw: Path) -> list[dict[str, Any]]:
         for split in ("train", "test"):
             for path in sorted((base / category / split).rglob("*.png")):
                 subtype = path.parent.name
+                if subtype not in mvtec_map:
+                    raise ValueError(f"Unknown MVTec subtype: {category}/{subtype}")
+                mapped_class = mvtec_map[subtype]
                 masks = (
                     []
                     if subtype == "good"
@@ -389,14 +431,25 @@ def scan_sources(raw: Path) -> list[dict[str, Any]]:
                         )
                     ]
                 )
+                excluded = mapped_class is None
                 add(
                     "mvtec_ad",
                     path,
-                    "normal" if subtype == "good" else "pattern_break",
+                    "excluded" if excluded else mapped_class,
                     raw_label=category + "/" + subtype,
                     masks=masks,
                     native_split=split,
-                    annotation_kind="normal" if subtype == "good" else "mask",
+                    detector_excluded=excluded,
+                    exclusion_reason=(
+                        f"mvtec subtype '{subtype}' excluded from detector by MVTEC_TAXONOMY"
+                        if excluded
+                        else None
+                    ),
+                    annotation_kind=(
+                        "excluded_from_detector"
+                        if excluded
+                        else ("normal" if mapped_class == "normal" else "mask")
+                    ),
                 )
     for source in SOURCES:
         subset = [r for r in records if r["source"] == source]
@@ -450,6 +503,13 @@ def inspect_record(record: dict) -> dict:
         boxes, classes, r["tilda_mask_reconciliation"] = reconcile_tilda(
             boxes, classes, mask
         )
+    elif kind == "excluded_from_detector":
+        if mask is not None and not mask.any():
+            raise ValueError(
+                f"Excluded defective sample lacks nonempty mask: {r['raw']}"
+            )
+        boxes = mask_boxes(mask) if mask is not None else []
+        classes = []
     elif kind == "mask":
         if mask is None or not mask.any():
             raise ValueError(f"Defective sample lacks nonempty mask: {r['raw']}")
@@ -468,7 +528,12 @@ def inspect_record(record: dict) -> dict:
 def assign_splits(records: list[dict], seed: int) -> dict:
     """Group decoded duplicate images globally; stratify groups, not copies."""
     by_hash: dict[str, list[dict]] = defaultdict(list)
+    excluded_count = 0
     for r in records:
+        if r.get("detector_excluded", False):
+            r["split"] = None
+            excluded_count += 1
+            continue
         by_hash[r["pixel_sha256"]].append(r)
     strata: dict[str, list[str]] = defaultdict(list)
     conflicts = []
@@ -493,6 +558,7 @@ def assign_splits(records: list[dict], seed: int) -> dict:
         "duplicate_groups": sum(len(v) > 1 for v in by_hash.values()),
         "duplicate_extra_images": sum(len(v) - 1 for v in by_hash.values()),
         "label_conflicts": conflicts,
+        "excluded_source_images": excluded_count,
         "stratum_group_counts": {k: len(v) for k, v in strata.items()},
     }
 
@@ -546,6 +612,8 @@ def save_image(path: Path, image: np.ndarray, mask: bool = False) -> None:
 
 def convert_record(r: dict, out: Path, seed: int) -> list[dict]:
     """Write one original plus train-only copies with shared parent/split."""
+    if r.get("detector_excluded", False):
+        return []
     if r["source"] == "aitex" and r["annotation_kind"] != "classification_only":
         return convert_aitex_tiles(r, out, seed)
     image = load_rgb(Path(r["path"]))
@@ -843,7 +911,12 @@ def require_real_only_output(out: Path) -> None:
 
 
 def build(
-    raw: Path, out: Path, seed: int = 42, workers: int = 8, resume: bool = False
+    raw: Path,
+    out: Path,
+    seed: int = 42,
+    workers: int = 8,
+    resume: bool = False,
+    mvtec_overrides: dict[str, str | None] | None = None,
 ) -> None:
     """Audit, split, transform and emit data; existing unrelated output is refused."""
     cv2.setNumThreads(1)
@@ -851,14 +924,16 @@ def build(
     require_real_only_output(out)
     if raw == out or raw in out.parents or out in raw.parents:
         raise ValueError("Raw/output paths must be disjoint")
+    mvtec_map = resolve_mvtec_taxonomy(mvtec_overrides)
     marker = out / "build-config.json"
     config = {
-        "schema": 1,
+        "schema": 2,
         "raw": str(raw),
         "seed": seed,
         "size": 640,
         "names": NAMES,
         "aitex_tiling": AITEX_TILING,
+        "mvtec_taxonomy": mvtec_map,
     }
     if (
         out.exists()
@@ -872,7 +947,7 @@ def build(
         raise ValueError(
             "Output is nonempty. Only --resume with matching build-config is allowed."
         )
-    records = scan_sources(raw)
+    records = scan_sources(raw, mvtec_overrides=mvtec_overrides)
     print(f"Decoding and hashing {len(records)} originals before splitting", flush=True)
     inspected = []
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -1069,12 +1144,18 @@ def verify(out: Path, workers: int = 8) -> dict:
         from synthetic_defects import verify_synthetic_rows
 
         verify_synthetic_rows(rows, out)
+    excluded_ids = {
+        r["id"] for r in original_inputs if r.get("detector_excluded", False)
+    }
+    if any(r["parent_id"] in excluded_ids for r in rows):
+        raise ValueError("Excluded source sample leaked into detector manifest")
     actual_originals = Counter(
         r.get("tile_id", r["parent_id"]) for r in rows if not r["augmented"]
     )
     expected_originals = Counter(
         identity
         for r in original_inputs
+        if not r.get("detector_excluded", False)
         for identity in (
             [t["id"] for t in r["aitex_tiles"]] if "aitex_tiles" in r else [r["id"]]
         )
@@ -1192,6 +1273,11 @@ def verify(out: Path, workers: int = 8) -> dict:
             r["raw"]
             for r in original_inputs
             if r["annotation_kind"] == "classification_only"
+        ],
+        "detector_excluded_sources": [
+            {"raw": r["raw"], "raw_label": r["raw_label"]}
+            for r in original_inputs
+            if r.get("detector_excluded", False)
         ],
         "geometry_metrics": metrics,
         "geometry_by_source": source_geometry,
@@ -1382,7 +1468,7 @@ def refresh_semantic(out: Path) -> None:
     config = json.loads((out / "build-config.json").read_text())
     replacements = {}
     for i, old in enumerate(sources):
-        if old["track"] != "multiclass":
+        if old["track"] != "multiclass" or old.get("detector_excluded", False):
             continue
         new = inspect_record(old)
         if old["pixel_sha256"] != new["pixel_sha256"]:
@@ -1414,6 +1500,18 @@ def refresh_semantic(out: Path) -> None:
     )
 
 
+def parse_mvtec_cli_overrides(pairs: list[str]) -> dict[str, str | None]:
+    """Parse --mvtec-map SUBTYPE=CLASS|exclude CLI entries."""
+    overrides: dict[str, str | None] = {}
+    for item in pairs:
+        if "=" not in item:
+            raise ValueError(f"Expected SUBTYPE=CLASS|exclude, got '{item}'")
+        subtype, target = (part.strip() for part in item.split("=", 1))
+        overrides[subtype] = None if target in ("exclude", "none", "") else target
+    resolve_mvtec_taxonomy(overrides)
+    return overrides
+
+
 def main() -> None:
     """CLI entry point; verification can rerun independently of conversion."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -1425,6 +1523,16 @@ def main() -> None:
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--refresh-semantic", action="store_true")
     parser.add_argument("--rebuild-aitex", action="store_true")
+    parser.add_argument(
+        "--mvtec-map",
+        action="append",
+        default=[],
+        metavar="SUBTYPE=CLASS",
+        help=(
+            "Override MVTec subtype mapping (e.g. cut=edge_damage, bent=weave_error, "
+            f"broken=exclude). Configurable subtypes: {', '.join(MVTEC_CONFIGURABLE_SUBTYPES)}."
+        ),
+    )
     args = parser.parse_args()
     if args.rebuild_aitex:
         rebuild_aitex(args.output.resolve())
@@ -1433,7 +1541,15 @@ def main() -> None:
     elif args.verify:
         verify(args.output.resolve(), args.workers)
     else:
-        build(args.raw, args.output, args.seed, args.workers, args.resume)
+        overrides = parse_mvtec_cli_overrides(args.mvtec_map) or None
+        build(
+            args.raw,
+            args.output,
+            args.seed,
+            args.workers,
+            args.resume,
+            mvtec_overrides=overrides,
+        )
 
 
 if __name__ == "__main__":
