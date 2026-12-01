@@ -10,9 +10,9 @@
 |---|---|
 | Date | 2026-12-01 |
 | Branch observed | `features/zarwan` tracking `origin/features/zarwan` |
-| Active stage | v3 dataset/evaluation pipeline tooling and Colab v3 notebook (Tasks 1–6) implemented on top of supplied v2 prototype and verified local demo; v3 dataset rebuild and retraining remain pending |
+| Active stage | v3 dataset/evaluation pipeline tooling and Colab v3 notebook (Tasks 1–6) implemented; read-only upload reliability audit (Task 7) completed and awaiting approval |
 | Product implementation | Offline preprocessing (config-driven sources, MVTec subtype remap, weak-label detector exclusion, class-balance caps, cross-source audit), Colab v3 notebook, offline confusion-matrix evaluator, image/file-video detector, provisional grading, FastAPI upload/results API and one working Next.js results page |
-| Next task | Complete read-only upload reliability audit and await approval before backend/inference changes; optionally download vetted stain/printed-pattern data, rebuild into a fresh `processed_v3` directory, and run v3 Colab training |
+| Next task | Zarwan reviews the Task 7 upload-reliability fix proposal before any backend/inference edits; optionally download vetted stain/printed-pattern data, rebuild into a fresh `processed_v3` directory, and run v3 Colab training |
 | Team/product constraint | Two-person student team; website only; one FastAPI backend |
 
 The repository now contains a verified loopback-only upload → real YOLO detection → provisional grading → browser results prototype, plus offline preparation/training tooling and the original Docker scaffold. See `docs/Demo.md` for exact run commands, API contract and limits. It does **not** contain authoritative size/area-based four-point scoring, physical-roll tracking/deduplication, authentication, database models/migrations, live camera/ROI, CNN/autoencoder fusion, heatmaps, alerts, reports or the full role-gated dashboard. Demo points/grades are explicitly placeholders, not quality certification.
@@ -112,6 +112,10 @@ The repository now contains a verified loopback-only upload → real YOLO detect
   - `pattern_break` currently has **zero real samples** after the MVTec remap.
   - The **Kaggle Fabric Stain Dataset (`priemshpathirana`, CC0)** has **not been downloaded yet**, so its loader has only been tested against stand-in fixtures.
   - No model training or GPU run was executed, and **no accuracy improvement is claimed**.
+- **Read-only upload reliability audit (Task 7 — no code modified, awaiting approval):**
+  - Inspected `backend/app/api/analyze.py`, `backend/app/services/analysis_service.py`, `backend/app/schemas/analysis.py`, `ai/inference/analyze_upload.py`, `ai/inference/run_detection.py`, `edge/stream_handler.py`, `frontend/app/page.tsx`, `frontend/lib/analysis.ts`, and actual crash tracebacks in ignored `artifacts/demo/*/error.log` from 2026-11-30 and 2026-12-01.
+  - **Confirmed primary cause on this Windows host:** Every `POST /api/analyze` spawns a cold `ai/venv/Scripts/python.exe` child process (`analysis_service.py:39-56`). Five recorded `error.log` crashes show Windows Application Control (`WinError 4551: An Application Control policy has blocked this file`) intermittently blocking native DLL/`.pyd` imports (`torch_python.dll`, `cv2`, `numpy` `_multiarray_umath` / `_umath_linalg`, and cascading `torch._dynamo.utils` `NP_SUPPORTED_MODULES` `ImportError`) during cold subprocess startup, returning `HTTP 500` even when re-uploading the exact same valid image.
+  - **Secondary contributors identified:** non-blocking `LOCK.acquire(blocking=False)` (`analysis_service.py:79-80`) returning `HTTP 409` if an overlapping/aborted request still holds the subprocess lock; `<input type="file">` value not cleared in `frontend/app/page.tsx:53` preventing `onChange` when re-picking the identical file path; unclipped float32 boundary checks in `run_detection.py:100-103` coupled with broad `except ValueError` -> `HTTP 422` masking in `analyze_upload.py:89-96`; `120s` cold-CPU timeout risk on multi-frame videos; and `FileExistsError` on repeated fixed-path CLI runs (`run_detection.py:163`, `stream_handler.py:34`; HTTP uploads use per-request UUID folders). No runtime files were modified pending user approval.
 
 ## Dependency baselines
 
