@@ -9,6 +9,7 @@ import numpy as np
 from build_dataset import (
     AITEX_TILING,
     MVTEC_TAXONOMY,
+    PRIORITY_CLASSES,
     ROOT,
     SOURCE_REGISTRY,
     assign_splits,
@@ -25,6 +26,7 @@ from build_dataset import (
     reconcile_tilda,
     resolve_mvtec_taxonomy,
     resolve_source_registry,
+    select_detector_train,
     tile_windows,
     to_yolo,
     verify,
@@ -528,6 +530,110 @@ class DatasetTests(unittest.TestCase):
             by_src = {r["source"] for r in rows}
             self.assertIn("custom_folder_stain", by_src)
             self.assertIn("custom_yolo_stain", by_src)
+
+    def test_weak_rmshashi_excluded_from_detector_and_class_balance_cap_enforced(self):
+        import json
+        import yaml
+
+        self.assertEqual(
+            PRIORITY_CLASSES, ("hole", "stain", "weave_error", "pattern_break")
+        )
+
+        # Unit test class-balance cap + weak exclusion directly on synthetic rows
+        rows = []
+        # 2 localized hole (priority anchor = 2), 10 weave_error, 8 foreign_object, 4 weak rmshashi
+        for i in range(2):
+            rows.append(
+                {
+                    "image": f"images/train/hole_{i}.jpg",
+                    "source": "tilda_400",
+                    "track": "multiclass",
+                    "split": "train",
+                    "annotation_kind": "yolo",
+                    "classes": [0],
+                    "augmented": False,
+                }
+            )
+        for i in range(10):
+            rows.append(
+                {
+                    "image": f"images/train/weave_{i}.jpg",
+                    "source": "aitex",
+                    "track": "multiclass",
+                    "split": "train",
+                    "annotation_kind": "mask",
+                    "classes": [1],
+                    "augmented": i >= 4,
+                }
+            )
+        for i in range(8):
+            rows.append(
+                {
+                    "image": f"images/train/foreign_{i}.jpg",
+                    "source": "mvtec_ad",
+                    "track": "multiclass",
+                    "split": "train",
+                    "annotation_kind": "mask",
+                    "classes": [3],
+                    "augmented": i >= 3,
+                }
+            )
+        for i in range(4):
+            rows.append(
+                {
+                    "image": f"images/train/rmshashi_{i}.jpg",
+                    "source": "rmshashi_fabric_defect",
+                    "track": "multiclass",
+                    "split": "train",
+                    "annotation_kind": "weak_full_image",
+                    "classes": [0],
+                    "augmented": False,
+                }
+            )
+
+        selected, summary = select_detector_train(
+            rows, seed=42, max_class_multiple=1.5
+        )
+        # Smallest populated priority class is hole=2 -> cap = ceil(2 * 1.5) = 3
+        self.assertEqual(summary["anchor_priority_class"], "hole")
+        self.assertEqual(summary["anchor_priority_count"], 2)
+        self.assertEqual(summary["cap_per_class"], 3)
+        self.assertEqual(summary["weak_full_image_excluded"], 4)
+        self.assertIn("pattern_break", summary["empty_priority_classes"])
+        self.assertTrue(
+            all(r["annotation_kind"] != "weak_full_image" for r in selected)
+        )
+        for count in summary["selected_class_image_counts"].values():
+            self.assertLessEqual(count, 3)
+        # Originals must be preferred over augmented copies when capping weave_error
+        kept_weave = [r for r in selected if r["classes"] == [1]]
+        self.assertEqual(len(kept_weave), 3)
+        self.assertTrue(all(not r["augmented"] for r in kept_weave))
+
+        # End-to-end build check: data.yaml points to detector_train.txt (no rmshashi),
+        # while classification_train.jsonl retains rmshashi weak rows.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            raw, out = root / "raw", root / "processed"
+            self._write_minimal_raw_tree(raw)
+            build(raw, out, seed=42, workers=2, max_class_multiple=1.5)
+            verify(out, workers=2)
+
+            cfg = yaml.safe_load((out / "data.yaml").read_text(encoding="utf-8"))
+            self.assertEqual(cfg["train"], "detector_train.txt")
+            det_list = (out / "detector_train.txt").read_text(encoding="utf-8")
+            self.assertNotIn("rmshashi_fabric_defect", det_list)
+            real_list = (out / "real_train.txt").read_text(encoding="utf-8")
+            self.assertNotIn("rmshashi_fabric_defect", real_list)
+            cls_rows = [
+                json.loads(line)
+                for line in (out / "classification_train.jsonl")
+                .read_text(encoding="utf-8")
+                .splitlines()
+            ]
+            self.assertTrue(
+                any(r["source"] == "rmshashi_fabric_defect" for r in cls_rows)
+            )
 
 
 if __name__ == "__main__":

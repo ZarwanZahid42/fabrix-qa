@@ -73,6 +73,9 @@ MVTEC_TAXONOMY: dict[str, str | None] = {
     "broken": None,
 }
 MVTEC_CONFIGURABLE_SUBTYPES = ("cut", "bent", "broken")
+PRIORITY_CLASSES = ("hole", "stain", "weave_error", "pattern_break")
+SECONDARY_CLASSES = ("foreign_object", "crease", "edge_damage")
+DEFAULT_MAX_CLASS_MULTIPLE: float | None = 2.0
 SPLITS = ("train", "val", "test")
 AITEX_TILING = {"size": 256, "stride": 192, "backgrounds_per_positive": 0.25}
 
@@ -1087,6 +1090,198 @@ def verify_aitex_tiles(sources: list[dict], rows: list[dict], out: Path) -> None
             raise ValueError(f"AITEX foreground omitted: {source['raw']}")
 
 
+def select_detector_train(
+    rows: list[dict[str, Any]],
+    *,
+    seed: int = 42,
+    max_class_multiple: float | None = DEFAULT_MAX_CLASS_MULTIPLE,
+    priority_classes: tuple[str, ...] = PRIORITY_CLASSES,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Select weak-free detector training rows and cap classes to Kx min priority.
+
+    Weak full-image rows (e.g. rmshashi) and classification-only strips are
+    always excluded from detector training lists while remaining in manifest.jsonl
+    and classification_*.jsonl. When max_class_multiple is set and at least one
+    priority class is populated, no defect class (or normal background pool) in
+    the returned selection exceeds ceil(min_populated_priority * max_class_multiple).
+    """
+    if max_class_multiple is not None and (
+        not math.isfinite(max_class_multiple) or max_class_multiple <= 0
+    ):
+        raise ValueError("max_class_multiple must be positive finite or None")
+    unknown_prio = [c for c in priority_classes if c not in NAMES]
+    if unknown_prio:
+        raise ValueError(f"Unknown priority classes: {unknown_prio}")
+
+    multiclass_train = [
+        r for r in rows if r["track"] == "multiclass" and r["split"] == "train"
+    ]
+    weak_excluded = sum(
+        r["annotation_kind"] == "weak_full_image" for r in multiclass_train
+    )
+    cls_only_excluded = sum(
+        r["annotation_kind"] == "classification_only" for r in multiclass_train
+    )
+    eligible = [
+        r
+        for r in multiclass_train
+        if r["annotation_kind"] not in ("weak_full_image", "classification_only")
+    ]
+
+    raw_counts: Counter[str] = Counter(
+        NAMES[int(c)] for r in eligible for c in set(r["classes"])
+    )
+    raw_normals = sum(not r["classes"] for r in eligible)
+    populated_priority = {
+        cls: raw_counts[cls] for cls in priority_classes if raw_counts[cls] > 0
+    }
+    empty_priority = [cls for cls in priority_classes if raw_counts[cls] == 0]
+
+    if max_class_multiple is not None and populated_priority:
+        anchor_class = min(
+            populated_priority, key=lambda name: (populated_priority[name], name)
+        )
+        anchor_count = populated_priority[anchor_class]
+        cap: int | None = max(1, math.ceil(anchor_count * max_class_multiple))
+    else:
+        anchor_class = None
+        anchor_count = None
+        cap = None
+
+    def _tier(row: dict[str, Any]) -> int:
+        if row.get("synthetic", False):
+            return 2
+        if row.get("augmented", False):
+            return 1
+        return 0
+
+    def _round_robin_sources(items: list[dict[str, Any]], tag: str) -> list[dict[str, Any]]:
+        buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for item in items:
+            buckets[str(item["source"])].append(item)
+        src_keys = sorted(
+            buckets, key=lambda s: digest(f"{seed}:{tag}:src:{s}".encode())
+        )
+        for s in src_keys:
+            buckets[s].sort(
+                key=lambda r: (
+                    min(
+                        (raw_counts[NAMES[int(c)]] for c in set(r["classes"])),
+                        default=0,
+                    ),
+                    digest(f"{seed}:{tag}:img:{r['image']}".encode()),
+                )
+            )
+        ordered: list[dict[str, Any]] = []
+        idx = 0
+        while True:
+            progressed = False
+            for s in src_keys:
+                if idx < len(buckets[s]):
+                    ordered.append(buckets[s][idx])
+                    progressed = True
+            if not progressed:
+                break
+            idx += 1
+        return ordered
+
+    if cap is None:
+        selected = list(eligible)
+    else:
+        positives = [r for r in eligible if r["classes"]]
+        normals = [r for r in eligible if not r["classes"]]
+        ordered_pos: list[dict[str, Any]] = []
+        for tier_id in (0, 1, 2):
+            tier_rows = [r for r in positives if _tier(r) == tier_id]
+            ordered_pos.extend(_round_robin_sources(tier_rows, f"pos_t{tier_id}"))
+        ordered_norm: list[dict[str, Any]] = []
+        for tier_id in (0, 1):
+            tier_rows = [r for r in normals if _tier(r) == tier_id]
+            ordered_norm.extend(_round_robin_sources(tier_rows, f"norm_t{tier_id}"))
+
+        kept_counts: Counter[str] = Counter()
+        accepted_images: set[str] = set()
+        for r in ordered_pos:
+            row_classes = {NAMES[int(c)] for c in set(r["classes"])}
+            if all(kept_counts[cls_name] + 1 <= cap for cls_name in row_classes):
+                accepted_images.add(r["image"])
+                for cls_name in row_classes:
+                    kept_counts[cls_name] += 1
+        kept_normals = 0
+        for r in ordered_norm:
+            if kept_normals + 1 <= cap:
+                accepted_images.add(r["image"])
+                kept_normals += 1
+        selected = [r for r in eligible if r["image"] in accepted_images]
+
+    selected_counts = Counter(
+        NAMES[int(c)] for r in selected for c in set(r["classes"])
+    )
+    selected_normals = sum(not r["classes"] for r in selected)
+    summary = {
+        "priority_classes": list(priority_classes),
+        "secondary_classes": list(SECONDARY_CLASSES),
+        "empty_priority_classes": empty_priority,
+        "anchor_priority_class": anchor_class,
+        "anchor_priority_count": anchor_count,
+        "max_class_multiple": max_class_multiple,
+        "cap_per_class": cap,
+        "weak_full_image_excluded": weak_excluded,
+        "classification_only_excluded": cls_only_excluded,
+        "eligible_before_cap": len(eligible),
+        "capped_out_images": len(eligible) - len(selected),
+        "selected_detector_train_images": len(selected),
+        "raw_class_image_counts": {
+            **{name: raw_counts.get(name, 0) for name in NAMES},
+            "normal": raw_normals,
+        },
+        "selected_class_image_counts": {
+            **{name: selected_counts.get(name, 0) for name in NAMES},
+            "normal": selected_normals,
+        },
+    }
+    return selected, summary
+
+
+def write_detector_train_lists(
+    rows: list[dict[str, Any]],
+    out: Path,
+    *,
+    seed: int = 42,
+    max_class_multiple: float | None = DEFAULT_MAX_CLASS_MULTIPLE,
+    priority_classes: tuple[str, ...] = PRIORITY_CLASSES,
+) -> dict[str, Any]:
+    """Write weak-free, class-balanced detector_train.txt and real_train.txt."""
+    selected, summary = select_detector_train(
+        rows,
+        seed=seed,
+        max_class_multiple=max_class_multiple,
+        priority_classes=priority_classes,
+    )
+    (out / "detector_train.txt").write_text(
+        "".join("./" + r["image"] + "\n" for r in selected),
+        encoding="utf-8",
+    )
+    real_rows = [r for r in rows if not r.get("synthetic", False)]
+    selected_real, real_summary = select_detector_train(
+        real_rows,
+        seed=seed,
+        max_class_multiple=max_class_multiple,
+        priority_classes=priority_classes,
+    )
+    (out / "real_train.txt").write_text(
+        "".join("./" + r["image"] + "\n" for r in selected_real),
+        encoding="utf-8",
+    )
+    summary["real_only_selection"] = {
+        "selected_images": len(selected_real),
+        "cap_per_class": real_summary["cap_per_class"],
+        "selected_class_image_counts": real_summary["selected_class_image_counts"],
+    }
+    write_json(out / "detector-train-balance.json", summary)
+    return summary
+
+
 def require_real_only_output(out: Path) -> None:
     """Prevent a base rebuild from silently orphaning synthetic derivatives."""
     if (out / "synthetic-config.json").exists():
@@ -1104,6 +1299,8 @@ def build(
     resume: bool = False,
     mvtec_overrides: dict[str, str | None] | None = None,
     source_registry: dict[str, dict[str, Any]] | None = None,
+    max_class_multiple: float | None = DEFAULT_MAX_CLASS_MULTIPLE,
+    priority_classes: tuple[str, ...] = PRIORITY_CLASSES,
 ) -> None:
     """Audit, split, transform and emit data; existing unrelated output is refused."""
     cv2.setNumThreads(1)
@@ -1113,9 +1310,13 @@ def build(
         raise ValueError("Raw/output paths must be disjoint")
     mvtec_map = resolve_mvtec_taxonomy(mvtec_overrides)
     active_registry = resolve_source_registry(source_registry)
+    if max_class_multiple is not None and (
+        not math.isfinite(max_class_multiple) or max_class_multiple <= 0
+    ):
+        raise ValueError("max_class_multiple must be positive finite or None")
     marker = out / "build-config.json"
     config = {
-        "schema": 2,
+        "schema": 3,
         "raw": str(raw),
         "seed": seed,
         "size": 640,
@@ -1123,6 +1324,8 @@ def build(
         "sources": list(active_registry),
         "aitex_tiling": AITEX_TILING,
         "mvtec_taxonomy": mvtec_map,
+        "priority_classes": list(priority_classes),
+        "max_class_multiple": max_class_multiple,
     }
     if (
         out.exists()
@@ -1148,17 +1351,23 @@ def build(
                 print(f"Audited {i}/{len(records)}", flush=True)
     records = inspected
     leakage = assign_splits(records, seed)
-    # Image-level class frequencies, exclusively training data, determine copies.
+    # Image-level localized detector frequencies in train determine copies; weak
+    # full-image sources (rmshashi) are retained unaugmented for classification.
     frequency = Counter(
         c
         for r in records
-        if r["track"] == "multiclass" and r["split"] == "train"
+        if r["track"] == "multiclass"
+        and r["split"] == "train"
+        and r["annotation_kind"] not in ("weak_full_image", "classification_only")
         for c in set(r["classes"])
     )
     target = max(frequency.values(), default=1)
     for r in records:
         r["augmentations"] = 0
-        if r["split"] == "train" and r["annotation_kind"] != "classification_only":
+        if r["split"] == "train" and r["annotation_kind"] not in (
+            "classification_only",
+            "weak_full_image",
+        ):
             if r["track"] == "anomaly":
                 # Normal autoencoder examples only; retain all original binary data.
                 r["augmentations"] = 1 if r["class_name"] == "normal" else 0
@@ -1167,6 +1376,7 @@ def build(
                     [
                         min(3, math.ceil(target / frequency[c]))
                         for c in set(r["classes"])
+                        if frequency[c] > 0
                     ]
                     or [1]
                 )
@@ -1196,6 +1406,7 @@ def build(
         },
     )
     print("Input audit saved; conversion begins", flush=True)
+    all_rows: list[dict[str, Any]] = []
     with (
         (out / "manifest.jsonl").open("w", encoding="utf-8") as file,
         ThreadPoolExecutor(max_workers=workers) as pool,
@@ -1205,12 +1416,20 @@ def build(
         ):
             for row in rows:
                 file.write(json.dumps(row) + "\n")
+                all_rows.append(row)
             if i % 2500 == 0:
                 print(f"Converted {i}/{len(records)} source images", flush=True)
+    write_detector_train_lists(
+        all_rows,
+        out,
+        seed=seed,
+        max_class_multiple=max_class_multiple,
+        priority_classes=priority_classes,
+    )
     for prefix, names in (("", NAMES), ("anomaly", ["defective"])):
         yaml_data = {
             "path": (out / prefix).as_posix(),
-            "train": "images/train",
+            "train": "detector_train.txt" if prefix == "" else "images/train",
             "val": "images/val",
             "test": "images/test",
             "names": dict(enumerate(names)),
@@ -1447,9 +1666,30 @@ def verify(out: Path, workers: int = 8) -> dict:
                 if r["track"] == "multiclass" and r["split"] == split:
                     file.write(json.dumps(r) + "\n")
     config = json.loads((out / "build-config.json").read_text())
+    balance_summary = write_detector_train_lists(
+        rows,
+        out,
+        seed=config["seed"],
+        max_class_multiple=config.get("max_class_multiple", DEFAULT_MAX_CLASS_MULTIPLE),
+        priority_classes=tuple(config.get("priority_classes", PRIORITY_CLASSES)),
+    )
+    det_paths = {
+        line.strip().removeprefix("./")
+        for line in (out / "detector_train.txt").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    }
+    by_img = {r["image"]: r for r in rows}
+    if not det_paths or not any(by_img[p]["classes"] for p in det_paths):
+        raise ValueError("detector_train.txt has zero positive localized defect images")
+    if any(
+        by_img[p]["annotation_kind"] in ("weak_full_image", "classification_only")
+        for p in det_paths
+    ):
+        raise ValueError("Weak or classification-only row leaked into detector_train.txt")
     sanity_images(rows, out, config["seed"])
     report = {
         "output_images": len(rows),
+        "detector_train_balance": balance_summary,
         "counts": counts,
         "box_counts": boxes,
         "source_counts": source_counts,
