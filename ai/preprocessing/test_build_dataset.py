@@ -10,6 +10,7 @@ from build_dataset import (
     AITEX_TILING,
     MVTEC_TAXONOMY,
     ROOT,
+    SOURCE_REGISTRY,
     assign_splits,
     augment,
     build,
@@ -23,6 +24,7 @@ from build_dataset import (
     read_yolo,
     reconcile_tilda,
     resolve_mvtec_taxonomy,
+    resolve_source_registry,
     tile_windows,
     to_yolo,
     verify,
@@ -458,6 +460,74 @@ class DatasetTests(unittest.TestCase):
             self.assertEqual(custom_out_by_raw["carpet/cut"], "edge_damage")
             self.assertEqual(custom_out_by_raw["grid/bent"], "weave_error")
             self.assertEqual(custom_out_by_raw["grid/broken"], "weave_error")
+
+    def test_config_driven_source_registry_adds_new_sources_without_core_edits(self):
+        import json
+
+        with self.assertRaises(ValueError):
+            resolve_source_registry({"bad": {"enabled": True, "adapter": "invented"}})
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            raw = root / "raw"
+            out = root / "processed_ext"
+            self._write_minimal_raw_tree(raw)
+
+            rng = np.random.default_rng(77)
+            # Declarative folder_classes dataset (e.g. stains -> stain, defect-free -> normal)
+            for sub, name in (("stains", "s0.png"), ("defect-free", "n0.png")):
+                p = raw / "custom_folder_stain" / sub / name
+                p.parent.mkdir(parents=True, exist_ok=True)
+                Image.fromarray(rng.integers(0, 255, (64, 64, 3), dtype=np.uint8)).save(
+                    p
+                )
+
+            # Declarative maskless yolo_boxes dataset
+            (raw / "custom_yolo_stain/images").mkdir(parents=True, exist_ok=True)
+            (raw / "custom_yolo_stain/labels").mkdir(parents=True, exist_ok=True)
+            Image.fromarray(rng.integers(0, 255, (64, 64, 3), dtype=np.uint8)).save(
+                raw / "custom_yolo_stain/images/y0.jpg"
+            )
+            (raw / "custom_yolo_stain/labels/y0.txt").write_text(
+                "0 0.5 0.5 0.25 0.25\n"
+            )
+
+            extended_registry = {
+                **SOURCE_REGISTRY,
+                "custom_folder_stain": {
+                    "enabled": True,
+                    "folder": "custom_folder_stain",
+                    "adapter": "folder_classes",
+                    "track": "multiclass",
+                    "root_subdir": ".",
+                    "extensions": (".png",),
+                    "positive_annotation_kind": "classification_only",
+                    "folder_map": {"stains": "stain", "defect-free": "normal"},
+                },
+                "custom_yolo_stain": {
+                    "enabled": True,
+                    "folder": "custom_yolo_stain",
+                    "adapter": "yolo_boxes",
+                    "track": "multiclass",
+                    "images_subdir": "images",
+                    "labels_subdir": "labels",
+                    "masks_subdir": None,
+                    "extensions": (".jpg",),
+                    "class_id_map": {0: "stain"},
+                    "unmapped_bucket": None,
+                    "reconcile_masks": False,
+                },
+            }
+
+            build(raw, out, seed=42, workers=2, source_registry=extended_registry)
+            verify(out, workers=2)
+            rows = [
+                json.loads(line)
+                for line in (out / "manifest.jsonl").read_text().splitlines()
+            ]
+            by_src = {r["source"] for r in rows}
+            self.assertIn("custom_folder_stain", by_src)
+            self.assertIn("custom_yolo_stain", by_src)
 
 
 if __name__ == "__main__":
