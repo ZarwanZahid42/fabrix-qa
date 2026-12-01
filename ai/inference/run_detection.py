@@ -12,6 +12,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_WEIGHTS = ROOT / "ai/models/best.pt"
+BOX_CLAMP_TOLERANCE = 1e-3
 CLASS_NAMES = (
     "hole",
     "weave_error",
@@ -23,6 +24,10 @@ CLASS_NAMES = (
     "aitex_unmapped",
     "tilda_unmapped",
 )
+
+
+class InputValidationError(ValueError):
+    """Raised only when user-supplied media violates format, decode, or size limits."""
 
 
 class FabricDetector:
@@ -93,6 +98,17 @@ class FabricDetector:
         for x1, y1, x2, y2, score, cls in result.boxes.data.cpu().tolist():
             if not all(math.isfinite(v) for v in (x1, y1, x2, y2, score, cls)):
                 raise ValueError("Nonfinite model prediction")
+            if not (
+                -BOX_CLAMP_TOLERANCE <= x1
+                and x2 <= width + BOX_CLAMP_TOLERANCE
+                and -BOX_CLAMP_TOLERANCE <= y1
+                and y2 <= height + BOX_CLAMP_TOLERANCE
+            ):
+                raise ValueError("Invalid class/confidence/original-frame box")
+            x1 = min(max(x1, 0.0), float(width))
+            x2 = min(max(x2, 0.0), float(width))
+            y1 = min(max(y1, 0.0), float(height))
+            y2 = min(max(y2, 0.0), float(height))
             if (
                 cls != int(cls)
                 or not 0 <= cls < len(CLASS_NAMES)
@@ -166,7 +182,7 @@ def detect_image(source: Path, output: Path, detector: FabricDetector) -> dict:
         raise ValueError("Image output must be PNG or JPEG")
     frame = cv2.imread(str(source))
     if frame is None:
-        raise ValueError(f"Cannot decode image: {source}")
+        raise InputValidationError(f"Cannot decode image: {source}")
     detections = detector.predict(frame)
     ok, encoded = cv2.imencode(output.suffix, annotate(frame, detections))
     if not ok:
