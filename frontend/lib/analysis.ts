@@ -55,9 +55,24 @@ export async function analyzeFile(file: File, signal: AbortSignal): Promise<Anal
   const form = new FormData();
   form.append("file", file);
   const response = await fetch(`${API_BASE}/api/analyze`, { method: "POST", body: form, signal });
-  const payload: unknown = await response.json();
+  const text = await response.text();
+  let payload: unknown = null;
+  if (text) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      payload = null;
+    }
+  }
   if (!response.ok) {
-    throw new Error(record(payload) && typeof payload.detail === "string" ? payload.detail : `Analysis failed (${response.status}).`);
+    const detail =
+      record(payload) && typeof payload.detail === "string" && payload.detail.trim().length > 0
+        ? payload.detail
+        : `Analysis failed (${response.status}).`;
+    throw new Error(detail);
+  }
+  if (payload === null) {
+    throw new Error("The backend returned an unexpected response. Check that both services use the same version.");
   }
   return parseAnalysis(payload);
 }

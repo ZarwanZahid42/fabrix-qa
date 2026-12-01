@@ -1,7 +1,7 @@
 // Browser-independent contract tests, using Node's built-in test runner.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseAnalysis } from "../lib/analysis.ts";
+import { analyzeFile, parseAnalysis } from "../lib/analysis.ts";
 
 const payload = {
   analysis_id: "a".repeat(32), media_type: "image",
@@ -18,5 +18,37 @@ test("rejects invalid data and external result URLs", () => {
     {...payload, annotated_url: "https://untrusted.example/image.png"},
     {...payload, detections: [{...payload.detections[0], confidence: NaN}]}]) {
     assert.throws(() => parseAnalysis(bad));
+  }
+});
+test("guards analyzeFile against plain-text and empty non-JSON error responses", async () => {
+  const originalFetch = globalThis.fetch;
+  const sample = new File([new Uint8Array([1, 2, 3])], "sample.png", {type: "image/png"});
+  try {
+    globalThis.fetch = async () => new Response("Internal Server Error", {status: 500, headers: {"content-type": "text/plain"}});
+    await assert.rejects(
+      () => analyzeFile(sample, new AbortController().signal),
+      {message: "Analysis failed (500)."},
+    );
+
+    globalThis.fetch = async () => new Response("", {status: 502});
+    await assert.rejects(
+      () => analyzeFile(sample, new AbortController().signal),
+      {message: "Analysis failed (502)."},
+    );
+
+    globalThis.fetch = async () => new Response(
+      JSON.stringify({detail: "Internal analysis error (request_id=0123456789abcdef0123456789abcdef)"}),
+      {status: 500, headers: {"content-type": "application/json"}},
+    );
+    await assert.rejects(
+      () => analyzeFile(sample, new AbortController().signal),
+      {message: "Internal analysis error (request_id=0123456789abcdef0123456789abcdef)"},
+    );
+
+    globalThis.fetch = async () => new Response(JSON.stringify(payload), {status: 200, headers: {"content-type": "application/json"}});
+    const parsed = await analyzeFile(sample, new AbortController().signal);
+    assert.equal(parsed.grade, "A");
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });

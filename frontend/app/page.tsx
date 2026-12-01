@@ -13,8 +13,10 @@ export default function HomePage() {
   const [mediaError, setMediaError] = useState(false);
   const [visibleRows, setVisibleRows] = useState(50);
   const input = useRef<HTMLInputElement>(null);
+  const inFlight = useRef(false);
 
   function selectFile(next: File | null) {
+    if (input.current) input.current.value = "";
     setResult(null); setError(""); setMediaError(false); setVisibleRows(50);
     if (next && next.size > 25 * 1024 * 1024) {
       setFile(null); setError("Choose a file smaller than 25 MiB."); return;
@@ -22,7 +24,8 @@ export default function HomePage() {
     setFile(next);
   }
   async function analyze() {
-    if (!file || busy) return;
+    if (!file || busy || inFlight.current) return;
+    inFlight.current = true;
     setBusy(true); setError(""); setResult(null); setMediaError(false);
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 150_000);
@@ -31,7 +34,7 @@ export default function HomePage() {
       setError(failure instanceof Error && failure.name === "AbortError" ? "Request timed out. Try a shorter clip." :
         failure instanceof TypeError ? `Cannot reach the backend at ${API_BASE}. Start FastAPI and check CORS/configuration.` :
         failure instanceof Error ? failure.message : "Could not analyze this file.");
-    } finally { window.clearTimeout(timeout); setBusy(false); }
+    } finally { window.clearTimeout(timeout); inFlight.current = false; setBusy(false); }
   }
   const mediaUrl = result ? `${API_BASE}${result.annotated_url}` : "";
   return (
@@ -50,14 +53,14 @@ export default function HomePage() {
         <section className="panel upload-panel" aria-labelledby="upload-title">
           <div className="panel-heading"><span className="step">01</span><h2 id="upload-title">Choose a sample</h2></div>
           <label className={`upload-zone ${busy ? "is-disabled" : ""}`}>
-            <input ref={input} type="file" accept=".png,.jpg,.jpeg,.mp4,.avi,.mov,.webm" disabled={busy} onChange={(event) => selectFile(event.target.files?.[0] ?? null)} aria-label="Choose fabric image or video" />
+            <input ref={input} type="file" accept=".png,.jpg,.jpeg,.mp4,.avi,.mov,.webm" disabled={busy} onChange={(event) => { const chosen = event.currentTarget.files?.[0] ?? null; event.currentTarget.value = ""; selectFile(chosen); }} aria-label="Choose fabric image or video" />
             <span className="upload-symbol" aria-hidden="true">↑</span>
             <strong>{file ? file.name : "Select fabric image or video"}</strong>
             <span>{file ? `${(file.size / 1024 / 1024).toFixed(2)} MiB · click to replace` : "Browse files on your computer"}</span>
             <span className="file-formats">PNG · JPEG · MP4 · AVI · MOV · WEBM</span>
           </label>
           <p className="limits">Up to 25 MiB. Images ≤16 MP. Video ≤30 seconds, 300 frames and 1080p pixel budget.</p>
-          <button className="analyze-button" disabled={!file || busy} onClick={analyze}>{busy ? <><span className="spinner" /> Analyzing sample…</> : <>Analyze sample <span aria-hidden="true">↗</span></>}</button>
+          <button type="button" className="analyze-button" disabled={!file || busy} onClick={analyze}>{busy ? <><span className="spinner" /> Analyzing sample…</> : <>Analyze sample <span aria-hidden="true">↗</span></>}</button>
           <p className="status-copy" role="status" aria-live="polite">{busy ? "Running real YOLOv8 inference. Short clips can take up to two minutes." : result ? `Analysis complete · ${result.frames_processed} frame${result.frames_processed === 1 ? "" : "s"} processed` : "Select a file to begin. Nothing is analyzed until you choose."}</p>
           {error && <div className="error-box" role="alert">{error}</div>}
           <div className="model-note"><span className="tiny-label">DETECTION MODEL</span><div><strong>YOLOv8n</strong><span>Baseline v2</span></div><p>7 trained defect classes · 2 reserved IDs<br />Confidence threshold: 25%</p></div>
