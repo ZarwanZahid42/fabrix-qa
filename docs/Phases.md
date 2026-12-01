@@ -1,7 +1,7 @@
 # FabriX-QA Development Phases
 
-**Last updated:** 2026-09-13
-**Current state:** Prototype v2 detector plus verified local upload → detection → provisional grading → single-page results; scoped Phase 3/4 work complete, full phase exit gates and Phase 1 product decisions remain open
+**Last updated:** 2026-12-01
+**Current state:** Prototype v2 detector plus verified local upload → detection → provisional grading → Warm Linen & Terracotta single-page inspection workspace; scoped Phase 3/4 work complete, full phase exit gates and Phase 1 product decisions remain open
 **Legend:** `[ ]` not complete, `[x]` complete
 
 A checkbox is complete only when its artifact exists, relevant verification passes, and Memory plus affected docs reflect reality.
