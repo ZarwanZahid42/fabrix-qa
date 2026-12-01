@@ -1,7 +1,7 @@
 # FabriX-QA Development Phases
 
 **Last updated:** 2026-12-01
-**Current state:** v3 dataset/evaluation pipeline tooling (Tasks 1–5) implemented on top of prototype v2 detector and verified local demo; v3 dataset rebuild, extra stain/printed-pattern data acquisition, retraining, and full phase exit gates remain open
+**Current state:** v3 dataset/evaluation pipeline tooling, Colab v3 notebook, and persistent warm AI worker upload-reliability fixes (Tasks 1–7) implemented and verified on top of prototype v2 detector and local demo; v3 dataset rebuild, extra stain/printed-pattern data acquisition, retraining, and full phase exit gates remain open
 **Legend:** `[ ]` not complete, `[x]` complete
 
 A checkbox is complete only when its artifact exists, relevant verification passes, and Memory plus affected docs reflect reality.
@@ -89,6 +89,7 @@ A checkbox is complete only when its artifact exists, relevant verification pass
 
 - [x] Implement deterministic provisional class-based grading, zero-input/combination/boundary/invalid-input tests; keep genuine four-point and normalized grades below pending.
 - [x] Implement synchronous `POST /api/analyze` through the separate AI environment, real image/video annotation, bounded input handling, typed results and restricted annotated-media URLs; verify actual checkpoint integration.
+- [x] Harden local `POST /api/analyze` upload reliability (Task 7): lazy persistent warm NDJSON AI worker (`--worker`) serialized under a 15-second lock wait (`409` on timeout), 3-attempt startup retry distinguishing OS-level Windows `WinError 4551` / Application Control blocks (`503`, reduced cold-import exposure rather than removed OS policy) from internal errors (`500` with `request_id`), crash auto-restart, `120s` per-job timeout reset, clean lifespan shutdown, 24h startup `artifacts/demo/<uuid>` cleanup, `1e-3` px float box clamping, and `InputValidationError` (`422`); pass 29 backend real-mode tests (including 20 sequential + 5 concurrent same-image uploads) and 7 AI inference tests.
 
 - [ ] Implement source lifecycle, reconnect, timestamps, frame IDs, and bounded backpressure.
 - [ ] Implement ROI selection, validation, coordinate transforms, and persistence.
@@ -114,7 +115,7 @@ A checkbox is complete only when its artifact exists, relevant verification pass
 **Goal:** deliver the role-gated website workflow from live monitoring through reports.
 
 - [x] Build and browser-verify the separately authorized single-page local demo: file upload, real annotated image/playable video, detection/confidence table, provisional grade, class breakdown and loading/error/empty states; no login or navigation.
-- [x] Add typed runtime response parsing and local contract tests for this demo; pass frontend lint/build. This does not complete production role-based E2E coverage below.
+- [x] Add typed runtime response parsing, non-JSON error guarding, file-input re-selection reset, in-flight button disablement, and 3 local contract/fetch tests for this demo; pass frontend lint/build. This does not complete production role-based E2E coverage below.
 
 - [ ] Build accessible login/logout/session-expiry flows.
 - [ ] Build role-aware navigation backed by server authorization.

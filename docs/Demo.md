@@ -80,22 +80,31 @@ frame dimensions/FPS. The shared CLI also retains AVI/MJPG and MP4/mp4v support.
 Limits: 25 MiB per upload; PNG/JPEG images ≤16 MP; decodable MP4/AVI/MOV/WebM
 videos ≤30 seconds, ≤300 frames, ≤1920×1080 pixel budget; ≤5,000 video observations.
 Metadata is preflighted and frame/pixel caps are enforced while decoding.
-One nonblocking process-local lock permits one analysis at a time (409 when busy).
-The synchronous FastAPI handler runs in its threadpool; a child process uses the
-AI environment, with a 120-second deadline. The browser aborts after 150 seconds.
-There is no queue, database, additional HTTP service or Node.js API.
+One process-local lock serializes requests with a bounded 15-second wait (`409`
+`"Analysis already in progress; wait and try again"` when exceeded). The
+synchronous FastAPI handler dispatches jobs over newline-delimited JSON
+(`stdin`/`stdout`) to one lazy persistent warm worker in `ai/venv` (3 startup
+attempts with short backoff, auto-restart on worker crash, 120-second per-job
+timeout killing/restarting hung workers, clean shutdown on app exit). Note that
+Windows `WinError 4551` (Application Control policy blocking native `.dll`/`.pyd`
+loads) is an OS-level block; keeping a warm worker reduces cold-import exposure
+without removing the OS policy itself. The browser aborts after 150 seconds.
+There is no external queue, database, additional HTTP service or Node.js API.
 
-Expected errors: 413 oversized upload; 415 unsupported extension; 422 empty,
-corrupt or out-of-limit media; 503 missing AI runtime/checkpoint; 504 timeout;
-500 unexpected worker failure (inspect local `error.log`). Extension/content-type
-alone is not trusted: the worker must decode the file. Upload parsing/spooling
-occurs before the application limit; this is not production ingress hardening.
+Expected errors: 409 analysis already in progress (after 15s wait); 413 oversized
+upload; 415 unsupported extension; 422 empty, corrupt or out-of-limit user media
+(`InputValidationError`); 503 missing AI runtime/checkpoint or persistent AI
+worker startup failure after 3 attempts (including possible `WinError 4551`,
+with `request_id`); 504 per-job timeout; 500 internal error with `request_id`
+logged server-side (inspect local `error.log`). Extension/content-type alone is
+not trusted: the worker must decode the file. Upload parsing/spooling occurs
+before the application limit; this is not production ingress hardening.
 
-Artifacts are retained under ignored `artifacts/demo/{analysis_id}/`, including
-failed inputs/diagnostics. There is no automatic retention/deletion policy or
-result history UI. Review disk use and manually remove only identified demo
-artifact directories when no longer needed. Do not use sensitive factory footage
-until authentication, retention and deployment hardening are implemented.
+Artifacts are stored under ignored `artifacts/demo/{analysis_id}/`, including
+failed inputs/diagnostics. On FastAPI startup, `{analysis_id}` folders older
+than 24 hours are automatically pruned; there is still no result history UI or
+production archival policy. Do not use sensitive factory footage until
+authentication, retention and deployment hardening are implemented.
 
 ## Provisional scoring — not an international four-point score
 

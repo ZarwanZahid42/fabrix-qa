@@ -1,7 +1,7 @@
 # FabriX-QA Architecture
 
-**Version:** 1.8
-**State:** Target architecture plus implemented local detector/grading/upload-results prototype and v3 dataset/evaluation preparation tooling
+**Version:** 1.9
+**State:** Target architecture plus implemented local detector/grading/upload-results prototype (warm NDJSON AI worker) and v3 dataset/evaluation preparation tooling
 **Last updated:** 2026-12-01
 
 ## 1. Architectural principles
@@ -42,21 +42,35 @@ FastAPI application (single backend)
                Tailwind CSS + Recharts
 ```
 
-### Implemented local-demo path (2026-09-13)
+### Implemented local-demo path (updated 2026-12-01)
 
 Next.js `/` → multipart `POST /api/analyze` → FastAPI sync threadpool handler →
-private CLI subprocess using `ai/venv` → shared `FabricDetector` / file-video
-processor → typed observations → provisional grading → JSON + restricted
-annotated-media GET → browser results. There is still only one HTTP backend.
-The subprocess preserves the already separate backend/AI dependencies; it is
-not a queue or microservice and loads the checkpoint once per request.
+one lazy persistent warm NDJSON CLI subprocess using `ai/venv` (`--worker` over
+`stdin`/`stdout`) → shared `FabricDetector` / file-video processor → typed
+observations → provisional grading → JSON + restricted annotated-media GET →
+browser results. There is still only one HTTP backend, and `backend/venv` and
+`ai/venv` remain strictly separate with no added dependencies or network queue.
 
-One process-local nonblocking lock, 120-second subprocess timeout and bounded
-uploads/videos limit the demo. Run one backend worker on loopback only. Artifacts
-are retained in ignored `artifacts/demo/{uuid}/`; only completed PNG/VP8-WebM
-outputs are published. No database, auth, tracking, live WebSockets or retention
-automation is implemented. `Demo.md` is the API/limits/runbook reference. Production
-edge placement, concurrency and persistence remain open, not decided by this demo.
+The warm worker loads native libraries (`numpy`, `cv2`, `torch`, `torchvision`,
+`ultralytics`) and `ai/models/best.pt` once on startup with 3 bounded startup
+retries, automatic restart on unexpected worker exit, a 120-second per-job
+timeout (which kills and resets a hung worker), and clean FastAPI lifespan
+shutdown. Note that Windows `WinError 4551` (Application Control / Smart App
+Control blocking native `.pyd`/`.dll` loads) is an **OS-level policy block**:
+keeping a warm worker with startup retries reduces cold-import exposure from
+once per upload to once per worker start, **but does not remove the OS-level
+block itself** (persistent startup blocks surface `HTTP 503` with `request_id`).
+
+One process-local lock with a bounded 15-second wait (`409` when busy),
+`InputValidationError` separation (`422` for user-input media errors vs `500`
+with server-logged `request_id` for internal errors), `1e-3` px float boundary
+clamping, and bounded uploads/videos limit the demo. Run one backend worker on
+loopback only. Artifacts are stored in ignored `artifacts/demo/{uuid}/` with
+startup cleanup of `{uuid}` folders older than 24 hours; only completed
+PNG/VP8-WebM outputs are published. No database, auth, tracking, or live
+WebSockets are implemented. `Demo.md` is the API/limits/runbook reference.
+Production edge placement, concurrency and persistence remain open, not decided
+by this demo.
 
 ## 3. Repository boundaries
 
