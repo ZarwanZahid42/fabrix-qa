@@ -1,7 +1,7 @@
 # FabriX-QA Development Phases
 
-**Last updated:** 2026-12-01
-**Current state:** v3 dataset/evaluation pipeline tooling, Colab v3 notebook, and persistent warm AI worker upload-reliability fixes (Tasks 1–7) implemented and verified on top of prototype v2 detector and local demo; v3 dataset rebuild, extra stain/printed-pattern data acquisition, retraining, and full phase exit gates remain open
+**Last updated:** 2026-12-02
+**Current state:** Prototype v2 detector, persistent warm NDJSON AI worker, Warm Linen & Terracotta single-page inspection workspace, and v3 dataset/evaluation/Colab preparation tooling (Tasks 1–7) implemented and verified locally; v3 dataset rebuild, extra stain/printed-pattern data acquisition, retraining, full phase exit gates, and Phase 1 product decisions remain open
 **Legend:** `[ ]` not complete, `[x]` complete
 
 A checkbox is complete only when its artifact exists, relevant verification passes, and Memory plus affected docs reflect reality.
@@ -114,8 +114,8 @@ A checkbox is complete only when its artifact exists, relevant verification pass
 
 **Goal:** deliver the role-gated website workflow from live monitoring through reports.
 
-- [x] Build and browser-verify the separately authorized single-page local demo: file upload, real annotated image/playable video, detection/confidence table, provisional grade, class breakdown and loading/error/empty states; no login or navigation.
-- [x] Add typed runtime response parsing, non-JSON error guarding, file-input re-selection reset, in-flight button disablement, and 3 local contract/fetch tests for this demo; pass frontend lint/build. This does not complete production role-based E2E coverage below.
+- [x] Build and browser-verify the separately authorized single-page local demo (updated with the Warm Linen & Terracotta light/dark inspection workspace): file upload with thumbnail/dimension preview, 3-step progress checklist, real annotated image/playable video, `Boxes`/`Heatmap`/`Original` + `Zoom 1.5x` views, dismissible false-positive defect pills with `Undo` and live `demo-v1` grade recalculation, 2D spatial defect map, operator approval/export, session history strip, keyboard shortcuts, and loading/error/empty states; no login or multi-route navigation.
+- [x] Add typed runtime response parsing, live recalculation/spatial-map/export helpers, non-JSON error guarding, file-input re-selection reset, in-flight button disablement, and 7 local contract/recalculation/fetch tests (`tests/analysis.test.mjs`) for this demo; pass frontend lint/build. This does not complete production role-based E2E coverage below.
 
 - [ ] Build accessible login/logout/session-expiry flows.
 - [ ] Build role-aware navigation backed by server authorization.

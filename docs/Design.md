@@ -1,22 +1,31 @@
 # FabriX-QA Website Design Specification
 
-**Version:** 1.0 design baseline
-**State:** Single-page local demo implemented; role-gated product design below remains a target
-**Last updated:** 2026-09-13
+**Version:** 1.1 design baseline
+**State:** Single-page Warm Linen & Terracotta light/dark workspace implemented; role-gated multi-route product design below remains a target
+**Last updated:** 2026-12-01
 **Platform:** Website only, optimized for factory desktops and wall/line monitors
 
 ## 1. Experience principles
 
-Implemented demo at `/`: dark navy/cyan, one file-upload panel next to real annotated
-image or playable video, followed by a prominent letter grade, point/observation
-counts, class breakdown and confidence/box/frame evidence table. Explicit local
-prototype and provisional-grading disclosures appear before and after analysis.
-The page has empty, selected, analyzing, success, no-detection and error states;
-controls are labeled, focus is visible, motion respects reduced-motion preferences,
-and CSS stacks panels at narrower browser widths. No auth, sidebar, role navigation,
-heatmaps or charts are claimed. Image success and full WebM playback were verified
-in the browser; no formal accessibility or role usability audit is claimed.
-See `Demo.md` for policy/limits. The product design that follows remains future work.
+Implemented demo at `/`: Warm Linen & Terracotta light-first theme (`#FAF8F5` canvas,
+`#FFFFFF` `rounded-2xl` cards, `#E8E2D9` borders, `#F4F0EA` dropzone/sub-surfaces,
+`#D97757` terracotta primary CTA, sage `#E6F3ED`/`#3A7D63`, honey amber
+`#FDF2DC`/`#A66E14`, and dusty coral `#FCEAE6`/`#C04A3A` badges) with a header
+Sun/Moon toggle switching to dark surfaces (`#16181D` canvas, `#1E2128` cards,
+`#2C303A` borders, `#252932` sub-surfaces). It preserves the three-section
+single-page layout (`01 Choose a sample`, `02 Detection evidence`, `03 Inspection summary`),
+live `/health` connection status pill, compact dismissible local-demo banner,
+Grade C/D manager escalation toast, instant file thumbnail and `width×height`
+preview, 3-step progress checklist, `Boxes` / `Heatmap` (bounding-box spatial
+density overlay) / `Original` + `Zoom 1.5x` evidence controls, measured Edge
+Latency overlay, dismissible false-positive defect pills with one-click `Undo` and
+live `demo-v1` grade recalculation, 2D normalized spatial defect map, operator
+verification toggle, JSON summary export, session check recall strip, and keyboard
+shortcuts (`1`, `2`, `3`, `Z`). Controls are labeled, focus is visible, motion
+respects `prefers-reduced-motion`, and responsive CSS stacks panels cleanly. No
+backend auth, multi-page sidebar, Recharts trends, or trained CNN/autoencoder
+heatmaps are claimed. See `Demo.md` for policy/limits. The multi-role product
+design below remains future work.
 
 1. **State in three seconds:** an operator should identify line status, current roll grade, new critical defects, and connection health at a glance.
 2. **Evidence before decoration:** defect crop, heatmap, confidence, score contribution, timestamp, and source context stay close together.
