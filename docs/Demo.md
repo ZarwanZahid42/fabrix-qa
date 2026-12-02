@@ -25,8 +25,13 @@ Set-Location 'C:\FabriX-QA FYP\frontend'
 npm run dev -- --hostname 127.0.0.1 --port 3000
 ```
 
-Open `http://localhost:3000`. Select a file, press **Analyze sample**, wait for
-CPU inference, then review the real media, grade, class counts and detection table.
+Open `http://localhost:3000`. Select a file (previewing its thumbnail and dimensions),
+press **Analyze sample**, wait for CPU inference across the 3-step checklist, then
+inspect `Boxes`, `Heatmap` (spatial density overlay from active boxes), `Original`,
+and `Zoom 1.5x` views, dismiss/undo false-positive defect pills to recalculate the
+provisional `demo-v1` grade live, toggle **Approve Grade**, **Export Summary**, or
+restore earlier checks from the **Recent Session Checks** strip (`1`, `2`, `3`, `Z`
+shortcuts, plus top-right Light/Dark theme switch).
 Health: `http://localhost:8000/health`; interactive contract: `/docs` on that server.
 
 Verified local examples:
@@ -150,8 +155,8 @@ npm run build
 node --experimental-strip-types --test tests/analysis.test.mjs
 ```
 
-The last command is an additional local response-parser test on the installed
-Node runtime, not a newly added CI step; Node can emit a non-failing module-type
+The last command runs six local contract, recalculation, spatial-map and export
+unit tests on the installed Node runtime, not a newly added CI step; Node can emit a non-failing module-type
 inference notice for the imported TypeScript file. Stop the dev server before switching
 between production builds and interactive development if Next's generated files
 become stale. Existing protected-branch CI job names and settings are unchanged.

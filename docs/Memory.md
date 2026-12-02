@@ -8,11 +8,11 @@
 
 | Field | Value |
 |---|---|
-| Date | 2026-09-13 |
-| Branch observed | `features/zarwan` tracking `origin/features/zarwan` |
-| Active stage | Supplied v2 detector plus scoped Phase 3/4 local end-to-end demo verified; full phase exit gates and Phase 1 product decisions remain open |
-| Product implementation | Offline preprocessing, image/file-video detector, provisional grading, FastAPI upload/results API and one working Next.js results page |
-| Next task | Zarwan reviews the uncommitted demo diff and rehearses with independent real samples; then validate standard/buyer grading policy and physical/temporal counting before extending to live roll inspection; obtain outstanding Colab provenance |
+| Date | 2026-12-01 |
+| Branch observed | `features/kaynat` fast-forwarded to `dev` (`cc49def`) with local frontend workspace updates |
+| Active stage | Supplied v2 detector plus scoped Phase 3/4 local end-to-end demo verified with Warm Linen & Terracotta light/dark inspection UI; full phase exit gates and Phase 1 product decisions remain open |
+| Product implementation | Offline preprocessing, image/file-video detector, provisional grading, FastAPI upload/results API and humanized single-page Next.js inspection workspace with live false-positive review |
+| Next task | Rehearse the updated workspace with real samples; validate standard/buyer grading policy and physical/temporal counting before extending to live roll inspection; obtain outstanding Colab provenance |
 | Team/product constraint | Two-person student team; website only; one FastAPI backend |
 
 The repository now contains a verified loopback-only upload → real YOLO detection → provisional grading → browser results prototype, plus offline preparation/training tooling and the original Docker scaffold. See `docs/Demo.md` for exact run commands, API contract and limits. It does **not** contain authoritative size/area-based four-point scoring, physical-roll tracking/deduplication, authentication, database models/migrations, live camera/ROI, CNN/autoencoder fusion, heatmaps, alerts, reports or the full role-gated dashboard. Demo points/grades are explicitly placeholders, not quality certification.
@@ -33,10 +33,10 @@ The repository now contains a verified loopback-only upload → real YOLO detect
 ### Frontend
 
 - Next.js App Router shell with React, Tailwind CSS, and Recharts dependencies.
-- Root `/` is a working single-page upload/results demo with real annotated image/video, confidence/box/frame table, class breakdown, provisional grade and empty/loading/error states. Browser image success, full video playback and corrupt-image error were checked.
+- Root `/` is a working single-page Warm Linen & Terracotta light-first inspection workspace (with a header Light/Dark mode switch) preserving the three-section flow (`01 Choose a sample`, `02 Detection evidence`, `03 Inspection summary`). It includes live `/health` backend status polling, a compact dismissible demo-mode banner, floating Grade C/D escalation toast, instant dropzone thumbnail + `width×height` preview, 3-step analysis progress checklist, `Boxes` / `Heatmap` (bbox-derived spatial density overlay) / `Original` + `Zoom 1.5x` evidence controls, measured Edge Latency badge, interactive false-positive pill dismissal with one-click `Undo` and live `demo-v1` grade/point recalculation, 2D normalized `SPATIAL DEFECT MAP`, operator verification toggle, JSON summary export, clickable session history strip, and keyboard shortcuts (`1`, `2`, `3`, `Z`).
 - Planned dashboard/auth pages from the earlier scaffold remain non-functional placeholder views.
-- `lib/analysis.ts` implements typed, runtime-validated multipart requests to `NEXT_PUBLIC_API_URL`; legacy auth/WebSocket utilities remain placeholders. Two additional local parser tests exist.
-- No Node.js backend, Socket.IO, state library, auth behavior, charts, or production role UI is implemented. Next's automatic agent-rule generation is disabled to preserve the human-maintained root instructions.
+- `lib/analysis.ts` implements typed, runtime-validated multipart requests to `NEXT_PUBLIC_API_URL`, `/health` checks, live recalculation, normalized spatial coordinate mapping, latency formatting and auditable JSON export helpers; legacy auth/WebSocket utilities remain placeholders. Six local unit tests in `tests/analysis.test.mjs` cover contracts, recalculation, grade boundaries, spatial coordinates and export provenance.
+- No Node.js backend, Socket.IO, state library, auth behavior, Recharts views, or production role UI is implemented. Next's automatic agent-rule generation is disabled to preserve the human-maintained root instructions.
 
 ### Backend
 
@@ -114,6 +114,18 @@ precise localization ground truth. The following product decisions remain open:
 5. Choose evaluation hardware and measurable targets.
 6. Finalize data contracts, schemas, state lifecycles, WebSocket envelope, and security/session model.
 7. Review the implemented local upload/results screen; design and usability-test the future role dashboard separately.
+
+## 2026-12-01 — Warm Linen & Terracotta inspection workspace update
+
+- Fast-forwarded `features/kaynat` from `c5ca518` to `dev` (`cc49def`) to incorporate the verified end-to-end local demo before modifying the frontend. Backend endpoints (`GET /health`, `POST /api/analyze`, `GET /api/results/{id}/annotated.png|annotated.webm`), schemas and AI worker code remain completely unchanged. No npm or Python dependencies were added.
+- Replaced the dark navy/cyan demo styling in `frontend/app/globals.css`, `frontend/app/layout.tsx`, and `frontend/app/page.tsx` with the requested Warm Linen & Terracotta light-first palette (`#FAF8F5` canvas, `#FFFFFF` `rounded-2xl` cards, `#E8E2D9` borders, `#F4F0EA` sub-surfaces with `#D5CCC0` dashed dropzone border, `#D97757` / `#C56546` terracotta CTA, `#2D2A26` primary text, `#78736A` muted text, and sage `#E6F3ED`/`#3A7D63`, amber `#FDF2DC`/`#A66E14`, coral `#FCEAE6`/`#C04A3A` badges) plus a header Sun/Moon switch toggling `[data-theme="dark"]` (`#16181D` canvas, `#1E2128` cards, `#2C303A` borders, `#252932` sub-surfaces, `#F4F1EA` text, `#9BA3B4` muted text).
+- Preserved the exact single-page 3-section structure (`01 Choose a sample`, `02 Detection evidence`, `03 Inspection summary`) with no extra routes, modals, fabric-type swatches, confidence sliders or split-screen views.
+- Added live `GET /health` polling (`Backend Connected` / `Backend Offline`), compact dismissible `Local Demo Mode · Illustrative 4-point grading` pill banner, and a floating top-right Grade C/D escalation toast (`Grade C Threshold Crossed · Manager Alert Triggered`) with `Acknowledge` and `×` actions.
+- Added instant client-side image/video thumbnail and `width×height` dropzone preview with a `Change` action, plus a 3-step live progress checklist (`1. Preprocessing frame`, `2. YOLOv8n detection`, `3. 4-point grade`).
+- Added `Boxes`, `Heatmap`, `Original`, and `Zoom 1.5x` evidence controls, a measured per-frame Edge Latency badge (`Edge Latency: X ms · ~Y FPS` calculated from real request duration and `frames_processed`), and interactive dismissible defect pills with one-click `Undo` that recalculate `demo-v1` penalty points, grade, escalation state, and spatial coordinates live without mutating the original AI response.
+- Updated `03 Inspection summary` with `Approve Grade` (`Verified by Operator ✓`), `Export Summary` (downloads an auditable JSON summary containing active defects, dismissed false positives, original AI baseline, model SHA-256 and UTC timestamp), and the four requested metric cards (`DEMO GRADE`, `PENALTY POINTS`, `SPATIAL DEFECT MAP`, `ILLUSTRATIVE GRADE BANDS`), plus a collapsible provenance/cautions drawer, bottom `Recent Session Checks` restoration strip, and keyboard shortcuts (`1`, `2`, `3`, `Z`).
+- Honest scope cautions: `Heatmap` mode renders a client-side spatial density overlay from active YOLOv8n bounding boxes rather than a trained CNN/autoencoder activation heatmap; `Approve Grade`, `Export Summary`, and the Grade C/D toast are local client-side demo workflows with no authentication, database persistence, or external Twilio/SMTP delivery.
+- Verification: `node --experimental-strip-types --test frontend/tests/analysis.test.mjs` (`6 passed`), `npm --prefix frontend run lint` (zero warnings/errors), strict TypeScript `tsc --noEmit` (zero errors), and Next.js production build passed.
 
 ## 2026-09-13 — Verified end-to-end local demo
 
