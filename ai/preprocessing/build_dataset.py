@@ -10,7 +10,6 @@ import argparse
 import hashlib
 import json
 import math
-import os
 import platform
 import random
 import shutil
@@ -22,9 +21,6 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
-os.environ.setdefault("NO_ALBUMENTATIONS_UPDATE", "1")
-
-import albumentations as A
 import cv2
 import numpy as np
 import yaml
@@ -753,40 +749,89 @@ def assign_splits(records: list[dict], seed: int) -> dict:
 
 
 def augment(
-    image: np.ndarray, boxes: list, classes: list, mask: np.ndarray | None, seed: int
+    image: np.ndarray,
+    boxes: list,
+    classes: list,
+    mask: np.ndarray | None,
+    seed: int,
+    rotate: bool = True,
 ) -> tuple[np.ndarray, list, list, np.ndarray | None]:
     """Transform image, box corners and mask together using a per-copy seed."""
-    pipeline = A.Compose(
-        [
-            A.HorizontalFlip(p=0.5),
-            A.RandomBrightnessContrast(
-                brightness_limit=0.12, contrast_limit=0.12, p=0.8
-            ),
-            A.Rotate(
-                limit=5, border_mode=cv2.BORDER_CONSTANT, fill=114, fill_mask=0, p=0.7
-            ),
-        ],
-        bbox_params=A.BboxParams(
-            format="pascal_voc",
-            label_fields=["classes"],
-            clip=True,
-            min_area=0,
-            min_visibility=0,
-        ),
-        seed=seed,
-    )
-    args = {"image": image, "bboxes": boxes, "classes": classes}
-    if mask is not None:
-        args["mask"] = mask
-    result = pipeline(**args)
-    if boxes and not len(result["bboxes"]):
+    rng = np.random.default_rng(seed)
+    h, w = image.shape[:2]
+    out_img = image.copy()
+    out_mask = mask.copy() if mask is not None else None
+    cur_boxes = [
+        [float(x1), float(y1), float(x2), float(y2)] for x1, y1, x2, y2 in boxes
+    ]
+    cur_classes = [int(c) for c in classes]
+
+    if rng.random() < 0.5:
+        out_img = np.ascontiguousarray(out_img[:, ::-1])
+        if out_mask is not None:
+            out_mask = np.ascontiguousarray(out_mask[:, ::-1])
+        cur_boxes = [[w - x2, y1, w - x1, y2] for x1, y1, x2, y2 in cur_boxes]
+
+    if rng.random() < 0.8:
+        alpha = 1.0 + float(rng.uniform(-0.12, 0.12))
+        beta = float(rng.uniform(-0.12, 0.12)) * 255.0
+        out_img = np.clip(out_img.astype(np.float32) * alpha + beta, 0.0, 255.0).astype(
+            np.uint8
+        )
+
+    if rotate and rng.random() < 0.7:
+        # Negate symmetric U(-5, 5) draw so positive values rotate clockwise like the prior pipeline.
+        angle = -float(rng.uniform(-5.0, 5.0))
+        center = ((w - 1) / 2.0, (h - 1) / 2.0)
+        matrix = cv2.getRotationMatrix2D(center, angle, 1.0)
+        out_img = cv2.warpAffine(
+            out_img,
+            matrix,
+            (w, h),
+            flags=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=(114, 114, 114),
+        )
+        if out_mask is not None:
+            out_mask = cv2.warpAffine(
+                out_mask,
+                matrix,
+                (w, h),
+                flags=cv2.INTER_NEAREST,
+                borderMode=cv2.BORDER_CONSTANT,
+                borderValue=0,
+            )
+        rotated_boxes: list[list[float]] = []
+        for x1, y1, x2, y2 in cur_boxes:
+            corners = np.array(
+                [[x1, y1, 1.0], [x2, y1, 1.0], [x2, y2, 1.0], [x1, y2, 1.0]],
+                dtype=np.float64,
+            )
+            transformed = corners @ matrix.T
+            rotated_boxes.append(
+                [
+                    float(transformed[:, 0].min()),
+                    float(transformed[:, 1].min()),
+                    float(transformed[:, 0].max()),
+                    float(transformed[:, 1].max()),
+                ]
+            )
+        cur_boxes = rotated_boxes
+
+    clipped_boxes: list[list[float]] = []
+    kept_classes: list[int] = []
+    for (x1, y1, x2, y2), cls in zip(cur_boxes, cur_classes):
+        cx1 = min(max(x1, 0.0), float(w))
+        cy1 = min(max(y1, 0.0), float(h))
+        cx2 = min(max(x2, 0.0), float(w))
+        cy2 = min(max(y2, 0.0), float(h))
+        if cx2 > cx1 and cy2 > cy1:
+            clipped_boxes.append([cx1, cy1, cx2, cy2])
+            kept_classes.append(cls)
+
+    if boxes and not clipped_boxes:
         raise ValueError("Augmentation removed every defect box")
-    return (
-        result["image"],
-        list(result["bboxes"]),
-        [int(c) for c in result["classes"]],
-        result.get("mask"),
-    )
+    return out_img, clipped_boxes, kept_classes, out_mask
 
 
 def save_image(path: Path, image: np.ndarray, mask: bool = False) -> None:
@@ -957,26 +1002,8 @@ def augment_aitex(
         )
     ):
         return (*result, "standard")
-    fallback = A.Compose(
-        [
-            A.HorizontalFlip(p=0.5),
-            A.RandomBrightnessContrast(
-                brightness_limit=0.12, contrast_limit=0.12, p=0.8
-            ),
-        ],
-        bbox_params=A.BboxParams(
-            format="pascal_voc", label_fields=["classes"], clip=True
-        ),
-        seed=seed,
-    )
-    r = fallback(image=image, bboxes=boxes, classes=classes, mask=mask)
-    return (
-        r["image"],
-        list(r["bboxes"]),
-        [int(c) for c in r["classes"]],
-        r["mask"],
-        "no_rotation_boundary_fallback",
-    )
+    r = augment(image, boxes, classes, mask, seed, rotate=False)
+    return (*r, "no_rotation_boundary_fallback")
 
 
 def convert_aitex_tiles(r: dict, out: Path, seed: int) -> list[dict]:
@@ -1155,7 +1182,9 @@ def select_detector_train(
             return 1
         return 0
 
-    def _round_robin_sources(items: list[dict[str, Any]], tag: str) -> list[dict[str, Any]]:
+    def _round_robin_sources(
+        items: list[dict[str, Any]], tag: str
+    ) -> list[dict[str, Any]]:
         buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for item in items:
             buckets[str(item["source"])].append(item)
@@ -1675,7 +1704,9 @@ def verify(out: Path, workers: int = 8) -> dict:
     )
     det_paths = {
         line.strip().removeprefix("./")
-        for line in (out / "detector_train.txt").read_text(encoding="utf-8").splitlines()
+        for line in (out / "detector_train.txt")
+        .read_text(encoding="utf-8")
+        .splitlines()
         if line.strip()
     }
     by_img = {r["image"]: r for r in rows}
@@ -1685,7 +1716,9 @@ def verify(out: Path, workers: int = 8) -> dict:
         by_img[p]["annotation_kind"] in ("weak_full_image", "classification_only")
         for p in det_paths
     ):
-        raise ValueError("Weak or classification-only row leaked into detector_train.txt")
+        raise ValueError(
+            "Weak or classification-only row leaked into detector_train.txt"
+        )
     sanity_images(rows, out, config["seed"])
     report = {
         "output_images": len(rows),
@@ -1737,7 +1770,6 @@ def verify(out: Path, workers: int = 8) -> dict:
         "packages": {
             name: version(name)
             for name in (
-                "albumentations",
                 "opencv-python-headless",
                 "numpy",
                 "pillow",

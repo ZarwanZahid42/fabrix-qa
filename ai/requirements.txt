@@ -10,8 +10,7 @@ torchvision==0.28.0
 ultralytics-opencv-headless==8.4.133
 opencv-python-headless==5.0.0.93
 
-# Augmentation and image processing
-albumentations==2.0.8
+# Image processing and scientific computing
 numpy==2.5.2
 scipy==1.18.1
 pillow==12.3.0
