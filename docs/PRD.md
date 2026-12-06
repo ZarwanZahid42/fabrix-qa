@@ -2,7 +2,7 @@
 
 **Version:** 1.0
 **Status:** Local detector → provisional grading → upload/results website prototype verified; production workflows and scoring validation remain pending
-**Last updated:** 2026-09-13
+**Last updated:** 2026-12-06
 **Team:** Two-person final-year-project team
 **Product form:** Website only; no mobile application
 
@@ -18,7 +18,7 @@ Manual inspection is affected by fatigue, line speed, subjective judgement, and 
 
 **Local-demo exception (2026-09-13):** Zarwan explicitly authorized one upload/results
 page and synchronous image/video analysis without authentication, roles, navigation,
-alerts or databases. Bind it only to loopback. It returns real baseline-v2 detections
+alerts or databases. Bind it only to loopback. It returns real baseline-v3 detections
 and **provisional** `demo-v1` class points (1–4) with raw-total grades A 0–4,
 B 5–9, C 10–19, D ≥20. These are not the measured/normalized four-point rules
 below. Videos count repeated frame observations without tracking; confidence is
@@ -45,14 +45,20 @@ RBAC is deny-by-default. Final endpoint and page permissions must be captured in
 
 ### 4.2 AI and computer vision
 
-Prototype checkpoint (2026-09-13): supplied YOLOv8n baseline v2 now powers local
-image and annotated file-video inference. Supplied validation mAP50 is
-0.7397368457536011; this is not a product acceptance threshold. Edge damage is
-weak (AP50 0.495, two val images) and smoke tests include misses/confusions.
-Nine detector IDs include seven populated classes and two untrained reserved
-buckets; product handling of the additional classes remains open. See the model
-card for exact metrics/provenance. Live ROI, CNN/autoencoder fusion, heatmaps and
-the requirements below are not completed by this detector-only implementation.
+Prototype checkpoint (updated 2026-12-06): YOLOv8n Baseline v3 (`ai/models/best.pt`,
+`SHA-256 113b67e74d79c849669061a791aedadfee6842b84f6659820680aa8460322453`, Colab run
+`baseline_v3_20261206T070917Z_dba3282a` on `ai/datasets/processed_v3`, early stop
+epoch 35/80; v2 kept locally as `ai/models/best_v2.pt`) now powers local image and
+annotated file-video inference. Validation (`206` images) reaches Ultralytics
+`mAP50 = 0.389`, `mAP50-95 = 0.251` (`confusion_matrix.py` at `conf = 0.25`,
+`IoU = 0.5`: macro `mAP50 = 0.411`, `mAP50-95 = 0.273`); this is not a product
+acceptance threshold. `pattern_break` has zero real samples in v3 and is unsupported
+by the detector (planned via the autoencoder track), rare classes (`crease`,
+`edge_damage`) have only `2–3` validation boxes, and splits are image-level without
+an unseen-roll claim. Nine detector IDs include six active v3 classes, unsupported
+`pattern_break`, and two untrained reserved buckets; see `ai/models/README.md` for
+exact per-class and per-source metrics and caveats. Live ROI, CNN/autoencoder fusion,
+heatmaps and the requirements below are not completed by this detector-only implementation.
 
 - Use YOLOv8 to detect candidate defect regions.
 - Use a PyTorch CNN classifier to classify confirmed regions as holes, stains, weave errors, or pattern breaks.

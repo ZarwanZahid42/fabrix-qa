@@ -1,8 +1,8 @@
 # FabriX-QA Architecture
 
-**Version:** 1.9
-**State:** Target architecture plus implemented local detector/grading/upload-results prototype (warm NDJSON AI worker) and v3 dataset/evaluation preparation tooling
-**Last updated:** 2026-12-01
+**Version:** 1.10
+**State:** Target architecture plus implemented local Baseline v3 detector/grading/upload-results prototype (warm NDJSON AI worker) and v3 dataset/evaluation tooling
+**Last updated:** 2026-12-06
 
 ## 1. Architectural principles
 
@@ -87,8 +87,8 @@ by this demo.
 | `ai/evaluation/` | Offline checkpoint evaluation, confusion matrices, and per-source breakdown | `confusion_matrix.py` implemented (`val` default, opt-in `--include-test`, outputs under ignored `artifacts/`) |
 | `ai/training/` | Reproducible model training entry points | Colab notebook and offline tests; local runners remain placeholders |
 | `ai/inference/` | Detector entry point; future fused inference and heatmaps | Shared prototype detector, image CLI and real/mock verification; fusion/heatmaps still placeholders |
-| `ai/models/` | Model documentation; weights are ignored | Supplied v2 best.pt, validation JSON and model card |
-| `ai/preprocessing/` | Offline annotation conversion, letterboxing, augmentation, source audit, and verification | Config-driven dataset builder (`SOURCE_REGISTRY`), MVTec physical remap, `audit_sources.py`, weak-free balanced `detector_train.txt`, and 27 regression tests; live ROI integration remains a placeholder |
+| `ai/models/` | Model documentation; weights are ignored | Baseline v3 `best.pt` (`v2` retained locally as `best_v2.pt`), legacy v2 validation JSON, and v3 model card |
+| `ai/preprocessing/` | Offline annotation conversion, letterboxing, augmentation, source audit, and verification | Config-driven dataset builder (`SOURCE_REGISTRY`), seeded OpenCV/NumPy transforms (`albumentations` removed), MVTec physical remap, `audit_sources.py`, weak-free balanced `detector_train.txt`, and 27 regression tests; live ROI integration remains a placeholder |
 | `edge/` | Frame processing and future camera/ROI integration | Every-frame file-video annotation implemented; live camera/ROI still placeholders |
 | `docker/` | Local Compose topology and database init hooks | Infrastructure scaffold |
 | `docs/` | Living product, architecture, rules, phases, design, memory | Initial baseline |
@@ -127,7 +127,8 @@ is complete. `ai/preprocessing/build_dataset.py` uses a declarative `SOURCE_REGI
 (`--extra-sources`) with adapters for folder-classified, YOLO-box, AITEX-mask,
 ZJU-XML, and MVTec-subtype sources, validates and hashes source pixels/annotations,
 groups exact duplicates before an 80/10/10 source-image split, prepares 640x640
-inputs, and applies seeded training-only Albumentations transforms. AITEX alone
+inputs, and applies seeded training-only OpenCV/NumPy transforms (`albumentations`
+was removed after Windows Application Control blocked its `stringzilla` binary). AITEX alone
 uses native 256x256 tiles with stride 192, positive-mask coverage and capped
 sampled backgrounds. Tile coordinates and copies inherit the strip's split;
 other sources retain their existing full-image transforms. The planned CC0 Kaggle
@@ -198,7 +199,7 @@ negative sampling changes evaluation prevalence. These limitations must inform
 subsequent training experiments and reported metrics; tiling is not a measured
 accuracy improvement yet.
 
-### 4.2.2 Manual Colab training workflow (v2 prototype supplied; v3 candidate notebook ready)
+### 4.2.2 Manual Colab training workflow (Baseline v3 adopted)
 
 `ai/training/colab_train_yolo.ipynb` remains the baseline training entry point.
 It installs standard Ultralytics 8.4.133 and PyYAML 6.0.3 in Colab while retaining
@@ -224,13 +225,19 @@ Drive ZIP variable as `DATASET_ZIP_PATH`, labels new runs `baseline_v3_...`
 (`notebook_dataset_as_of: "2026-12-01"`), and leaves AMP (`amp=True`) and `AdamW`
 optimizer settings unchanged rather than asserting a guessed stability fix.
 
-On 2026-09-13, Zarwan supplied v2 best.pt and its validation JSON; the model is
-adopted for prototype development after real image/file-video smoke verification.
-Exact supplied validation mAP50 is 0.7397368457536011 and mAP50-95 is
-0.46414946906810284. The checkpoint's stale v1 run name, slightly different
-embedded metrics and missing training-manifest hash remain explicit provenance
-gaps in the model card. Training completion does not resolve the historical loss
-diagnosis or certify unseen-roll accuracy, rare edge performance or live FPS.
+On 2026-12-06, YOLOv8n Baseline v3 (`baseline_v3_20261206T070917Z_dba3282a`, trained
+in Colab on `ai/datasets/processed_v3` with early stopping at epoch 35/80) was
+adopted as `ai/models/best.pt` (`SHA-256 113b67e74d79c849669061a791aedadfee6842b84f6659820680aa8460322453`),
+with the earlier 2026-09-13 v2 checkpoint kept locally as `ai/models/best_v2.pt`.
+On `processed_v3` `val` (`206` images), Ultralytics reports `mAP50 = 0.389`,
+`mAP50-95 = 0.251` (`confusion_matrix.py` at `conf = 0.25`, `IoU = 0.5`: macro
+`mAP50 = 0.411`, `mAP50-95 = 0.273`), improving localized per-source `mAP50` across
+`MVTec` (`0.00 -> 0.51`), `TILDA` (`0.74 -> 0.77`), and `AITEX` (`0.46 -> 0.49`)
+while `rmshashi` drops `0.92 -> 0.00` because its weak whole-image boxes were
+excluded from v3 training. `pattern_break` has zero real samples in v3 and is
+unsupported by the detector (the autoencoder anomaly track is planned). Image-level
+splits, small validation sets (`AITEX` `31` images, rare classes `2–3` boxes), and
+untested roll-held-out/live-FPS conditions remain explicit limits in `ai/models/README.md`.
 
 ### 4.3 FastAPI backend
 

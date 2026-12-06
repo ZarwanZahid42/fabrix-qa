@@ -57,7 +57,9 @@ fabric image or short supported video. Do not expect identical scores on new dat
   (`ai/venv/bin/python` on Linux). Optional `FABRIX_AI_PYTHON` must be an absolute
   path to a trusted interpreter. Set backend overrides in the terminal environment;
   the provided start command does not automatically load root `.env`.
-- Only the shared detector's defaults are used: `best.pt`, CPU, confidence 0.25,
+- Only the shared detector's defaults are used: `best.pt` (YOLOv8n Baseline v3,
+  `SHA-256 113b67e74d79c849669061a791aedadfee6842b84f6659820680aa8460322453`; prior
+  v2 retained locally as `best_v2.pt`), CPU, confidence 0.25,
   IoU 0.7, input 640. Legacy `.env.example` model/threshold placeholders do not
   configure this endpoint. Weights and dataset processing remain unchanged.
 - Do not bind this unauthenticated demo publicly, run multiple backend workers,

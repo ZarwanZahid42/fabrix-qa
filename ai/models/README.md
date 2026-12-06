@@ -1,119 +1,82 @@
-# FabriX-QA detector — baseline v2 prototype
+# FabriX-QA detector — baseline v3 prototype
 
-**Adopted:** 2026-09-13. `best.pt` is the fine-tuned YOLOv8n detector supplied
-by Zarwan and the default model for image and file-video inference going forward.
-Prototype detector training is complete; this is not a production acceptance or
-completion of the CNN/autoencoder/fusion pipeline. Weights remain Git-ignored.
+**Adopted:** 2026-12-06. `ai/models/best.pt` is now the fine-tuned YOLOv8n **Baseline v3**
+detector and the default checkpoint for local image, file-video, and upload-demo inference.
+The previous Baseline v2 checkpoint is retained locally at `ai/models/best_v2.pt` (6,252,970 bytes).
+Prototype detector training is complete for v3; this is not production acceptance or completion
+of the CNN classifier, autoencoder anomaly track, heatmap, or fusion pipeline. Weights remain Git-ignored.
 
-The same unchanged checkpoint now powers the local FastAPI upload → provisional
-grading → Next.js results demo. See `docs/Demo.md` for commands, API limits and
-honest scoring caveats. Annotated video is returned as browser-playable VP8/WebM;
-this integration adds no training or model-quality claim.
+The local FastAPI upload → provisional grading → Next.js results workspace (`YOLOv8n · Baseline v3`)
+loads `ai/models/best.pt` through the persistent warm AI worker. See `docs/Demo.md` for commands,
+API limits, and honest scoring caveats. Annotated video is returned as browser-playable VP8/WebM;
+this integration adds no production quality or unseen-roll claim.
 
 ## Artifact identity and provenance
 
-- File: `ai/models/best.pt`, 6,252,970 bytes.
-- SHA-256: `d13aa10c5d724a8e5b431855ff241b4bd3dbf4ce17fb1f26cdb95e1939b8e376`.
-- Embedded checkpoint date: **2026-09-12T20:28:14.397488+00:00**
-  (2026-09-13 01:28:14 PKT). This is the checkpoint timestamp, not a claim
-  about the exact start/end of every training epoch.
-- Ultralytics checkpoint version: 8.4.133. Fine-tuned from `yolov8n.pt`;
-  embedded configuration: image size 640, batch 8, AdamW, seed 42, 80 maximum
-  epochs, patience 15, AMP enabled. Stripped checkpoint epoch is -1;
-  actual epochs completed cannot be recovered from that field.
-- **Naming discrepancy:** embedded run name remains
-  `baseline_v1_20260912T195035Z_b9c437aa`. The v2 designation comes from
-  Zarwan's explicit handoff, not that stale name. Do not rewrite the checkpoint.
-- Intended dataset: the 2026-09-12 AITEX-tiled, synthetic-edge-revision-2 build,
-  semantic train/val/test 4,607/210/208, 390 train-only synthetic examples.
-  Local manifest SHA-256:
-  `160705b5c2ba87051dbb2600f8db2d8f2863326575ed3847814195352d29705a`.
-  The supplied checkpoint/report do not embed this hash; matching the actual
-  Colab ZIP to it still needs `run_metadata.json`. It is an intended lineage,
-  not a cryptographically verified training-data association.
+- File: `ai/models/best.pt`, 6,254,122 bytes (local copy also retained as `ai/models/best_v3.pt`; prior v2 retained as `ai/models/best_v2.pt`).
+- SHA-256: `113b67e74d79c849669061a791aedadfee6842b84f6659820680aa8460322453`.
+- Colab training run: `baseline_v3_20261206T070917Z_dba3282a`, trained in Google Colab on `ai/datasets/processed_v3` (`train: detector_train.txt`).
+- Base architecture & schedule: fine-tuned from `yolov8n.pt`, image size 640, batch 8, AdamW, seed 42, AMP enabled, patience 15, **early stopping at epoch 35 of 80**.
+- Dataset training policy (`processed_v3`): MVTec `carpet`/`grid` physical-subtype remap (`thread -> weave_error`, `hole -> hole`, `metal_contamination`/`glue -> foreign_object`, `color -> stain`, with `cut`/`bent`/`broken` excluded from detector outputs), `rmshashi` `weak_full_image` boxes excluded from `detector_train.txt`, and class-balance caps (`--max-class-multiple 2.0`). Offline training augmentation in `ai/preprocessing/build_dataset.py` uses seeded OpenCV/NumPy transforms (`albumentations` was removed from `build_dataset.py` and `ai/requirements.txt` after Windows Application Control blocked its `stringzilla` native binary).
 
-## Supplied validation report
+## Baseline v3 validation metrics (`processed_v3` `val` split, 206 images)
 
-Exact values below come from `validation_metrics.json`, split **val**, not a
-new local full evaluation. Overall **mAP50 = 0.7397368457536011**,
-**mAP50-95 = 0.46414946906810284**. These supersede the rounded chat values.
+Overall `val` metrics (`206` images):
 
-| ID / class | Val images | AP50 | AP50-95 |
-|---|---:|---:|---:|
-| 0 hole | 38 | 0.8712318181290445 | 0.5719053828762928 |
-| 1 weave_error | 68 | 0.6731388390517081 | 0.44320983683428217 |
-| 2 stain | 10 | 0.9608333333333333 | 0.7230905315614617 |
-| 3 foreign_object | 10 | 0.7993684210526317 | 0.5607219600725954 |
-| 4 crease | 2 | 0.665 | 0.45483333333333337 |
-| 5 edge_damage | 2 | 0.495 | 0.198 |
-| 6 pattern_break | 15 | 0.7135855087084896 | 0.2972852387987549 |
-| 7 aitex_unmapped | 0 | N/A | N/A |
-| 8 tilda_unmapped | 0 | N/A | N/A |
+- **Ultralytics validation:** `mAP50 = 0.389`, `mAP50-95 = 0.251`.
+- **Offline evaluator (`ai/evaluation/confusion_matrix.py` at `conf = 0.25`, `IoU = 0.5`):** macro `mAP50 = 0.411`, `mAP50-95 = 0.273`.
 
-Precision/recall are preserved in the JSON; edge_damage recall is 0.5. Reserved
-IDs 7/8 have no training/validation evidence and must not be presented as learned
-defect categories. The runtime checks the checkpoint's complete ID/name mapping
-rather than relabeling an incompatible model.
+> **Note on tracked JSON:** Tracked `ai/models/validation_metrics.json` remains the historical 2026-09-13 v2 validation report (`mAP50 = 0.7397`, `mAP50-95 = 0.4641` on the pre-v3 `processed/` split that included weak whole-image `rmshashi` training/validation boxes and coarse MVTec `pattern_break` labels). Full v3 evaluator outputs are written to ignored `artifacts/` by `ai/evaluation/confusion_matrix.py`.
 
-Embedded checkpoint metrics differ slightly (mAP50 0.73909, mAP50-95 0.4638)
-from the supplied separate validation report. No evaluation settings/run metadata
-were supplied to establish why. Both records are preserved, not silently equated.
-Finite saved validation metrics and successful inference do not prove every
-training batch had finite loss; the historical v1 loss diagnosis remains open.
+### v3 per-class AP50 (`val`, 206 images)
+
+| ID / class | v3 AP50 | Notes |
+|---|---:|---|
+| 0 `hole` | 0.225 | Real localized boxes only (`rmshashi` weak whole-image boxes excluded from v3 training) |
+| 1 `weave_error` | 0.232 | Real localized boxes across AITEX, TILDA, and remapped MVTec `thread` |
+| 2 `stain` | 0.845 | Strongest class across TILDA and remapped MVTec `color` |
+| 3 `foreign_object` | 0.339 | TILDA, AITEX, remapped MVTec `metal_contamination`/`glue`, plus train-only synthetic |
+| 4 `crease` | 0.665 | Very small validation support (**3 boxes**) |
+| 5 `edge_damage` | 0.03 | Scarce validation support (`2–3` boxes from correlated AITEX tiles) |
+| 6 `pattern_break` | N/A | **0 real samples in v3 — unsupported** (autoencoder track planned) |
+| 7 `aitex_unmapped` | N/A | Reserved untrained bucket (0 samples) |
+| 8 `tilda_unmapped` | N/A | Reserved untrained bucket (0 samples) |
+
+### Per-source mAP50 comparison (`v2 -> v3` on `processed_v3` `val`)
+
+| Source | v2 mAP50 | v3 mAP50 | Interpretation |
+|---|---:|---:|---|
+| MVTec (`carpet`/`grid`) | 0.00 | 0.51 | Remapping physical subtypes (`hole`, `weave_error`, `stain`, `foreign_object`) unlocked real localized MVTec detection (`0.00` in v2 because v2 mapped all MVTec defects to `pattern_break`) |
+| TILDA | 0.74 | 0.77 | Improved localized accuracy on real woven-fabric defects |
+| AITEX (`31` val images) | 0.46 | 0.49 | Slight gain on tiled narrow-strip defects; validation sample size remains small (`31` images) |
+| `rmshashi` | 0.92 | 0.00 | **Caveat:** `rmshashi` uses weak whole-image boxes and was excluded from v3 training, so `0.00` at `IoU >= 0.5` against full-frame boxes is partly a metric artifact; v2's `0.92` reflected memorizing whole-image boxes |
+
+## Caveats and known limitations
+
+- **`rmshashi` metric artifact:** `rmshashi` annotations are weak whole-image bounding boxes (`[0, 0, W, H]`) and were intentionally excluded from `detector_train.txt` in v3 so the detector stops predicting full-frame boxes. Tighter localized predictions do not reach `IoU >= 0.5` against whole-image ground-truth boxes, making `rmshashi`'s `0.00` mAP50 partly an evaluation-box artifact, whereas v2's `0.92` reflected training directly on those weak full-frame boxes (which also inflated v2's headline `0.74` mAP50).
+- **`pattern_break` unsupported in v3:** After remapping MVTec `carpet`/`grid` defects to their physical subtypes, `pattern_break` has **zero real samples** in `processed_v3` and is unsupported by the v3 detector. The **convolutional autoencoder anomaly track** is the planned approach for open-set / pattern anomalies until genuine printed-pattern defect data is added.
+- **Small validation sets and split limits:** Held-out counts are small (`206` total `val` images, `AITEX` `31` images, rare classes such as `crease` and `edge_damage` having only `2–3` boxes from correlated source strips). Splits are **image-level** (exact duplicates and AITEX parent strips grouped), **not roll-held-out**, so **no unseen-roll generalization is claimed**.
+- **Training schedule:** Training stopped early at **epoch 35 of 80** under validation patience (`15`). Reserved IDs `7` and `8` remain untrained placeholders and must never be presented as learned defect categories.
 
 ## Run locally (repository root, separate AI environment)
 
 ```powershell
 .\ai\venv\Scripts\python.exe ai/inference/run_detection.py path/to/fabric.png artifacts/detection.png
 .\ai\venv\Scripts\python.exe edge/stream_handler.py path/to/input.mp4 artifacts/annotated.mp4
-.\ai\venv\Scripts\python.exe -m ai.inference.verify_detection --output artifacts/inference_v2_new
+.\ai\venv\Scripts\python.exe -m ai.evaluation.confusion_matrix --weights ai/models/best.pt --dataset ai/datasets/processed_v3 --output artifacts/eval_v3_on_v3
 .\ai\venv\Scripts\python.exe -m unittest ai.inference.test_detection -v
 ```
 
-Both entry points default to this checkpoint regardless of working directory.
-Options: `--weights` (trusted local checkpoint only), `--device` (default CPU),
-`--conf` (default 0.25). Shared inference uses 640-square letterboxing, IoU 0.7,
-and returns boxes in original-frame pixel coordinates. These are prototype
-thresholds, not calibrated quality policy. Missing weights or wrong class maps
-fail explicitly; no pretrained download/fallback occurs. See the upstream
-[prediction API](https://docs.ultralytics.com/modes/predict/) for BGR inputs and
-original-image result conventions. Only trusted PyTorch files should be loaded.
+Both inference entry points default to `ai/models/best.pt` regardless of working directory.
+Options: `--weights` (trusted local checkpoint only, e.g. `ai/models/best_v2.pt` for historical comparison), `--device` (default CPU),
+`--conf` (default 0.25). Shared inference uses 640-square letterboxing, IoU 0.7, `1e-3` px float overshoot clamping,
+and returns boxes in original-frame pixel coordinates. Missing weights or wrong class maps
+fail explicitly; no pretrained download/fallback occurs. Only trusted PyTorch files should be loaded.
 
 Video processing loads one model, processes every frame without accumulating a
 frame queue, draws class/confidence labels, and preserves dimensions/FPS. MP4
-uses mp4v; AVI uses MJPG. Existing outputs are never overwritten. Odd dimensions,
+uses mp4v; AVI uses MJPG; demo upload output uses VP8/WebM. Existing outputs are never overwritten. Odd dimensions,
 invalid FPS, detectable truncation or codec failure are explicit errors. Outputs
 are decoded fully before publication. Per-frame detections/timestamps and the
 model hash live in `video_stage_*/frames.jsonl` and `summary.json` beside the
-output. Failed staging artifacts remain for diagnosis. Audio is not preserved;
-camera reconnect, live ROI/tiling, tracking, grading and backend delivery remain
-unimplemented. Wide raw strips should not be taken as validated live inputs:
-full-frame letterboxing can lose the small detail preserved by AITEX training tiles.
-
-## Actual smoke verification and limits (2026-09-13)
-
-- Loaded the supplied checkpoint on CPU; exact nine-name mapping confirmed.
-- Fixed first two strong, real validation images per populated class (14 total),
-  selected before predictions, at confidence 0.25: **13 predicted boxes**.
-- No raw source video was found. A **28-frame slideshow of those real images**
-  exercised video decoding/inference/encoding: **26 boxes on 18 frames**, all
-  28 output frames decoded at 640x640 and 4 FPS. This is not factory-camera footage,
-  tracking evidence or a real-time performance benchmark.
-- Inspected the ground-truth/prediction sheet, native image outputs and decoded
-  video frames. Hole/stain/foreign-object and some crease/pattern boxes localize
-  visible defects with readable labels. There are genuine misses and confusions:
-  one hole is labeled weave_error; one stain is labeled foreign_object; both
-  selected weave examples and both edge examples are missed at 0.25; a crease
-  has multiple overlapping predictions. No threshold/model changes were tuned
-  against these observations, and no final-test images were used.
-- Review artifacts: `artifacts/inference_v2/comparison.jpg`, `stain_1.png`,
-  `video_frame_0.png`, `annotated.mp4`, and `verification.json` (all ignored).
-- Five deterministic boundary/IO tests pass separately from real-weight checks.
-
-Edge damage remains weakest and has only **two validation tiles from one source
-strip**; small sample size makes its estimate unreliable, not a proven sole cause
-of its low score. Crease is similarly scarce. Synthetic/domain bias, correlated
-tiles, weak full-image rmshashi labels, coarse pattern-break mapping and missing
-unseen-roll validation limit generalization. Keep v1 historical; use this v2 for
-prototype work while collecting independent real edge evidence and planning a
-controlled evaluation. CNN classification, autoencoder and heatmaps are still future work.
+output. Audio is not preserved; camera reconnect, live ROI/tiling, tracking, validated four-point grading, CNN classification, autoencoder anomaly scoring, and heatmaps remain future work.

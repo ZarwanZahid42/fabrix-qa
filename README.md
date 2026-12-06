@@ -2,13 +2,13 @@
 
 FabriX-QA is a website-based final-year project for AI-assisted textile inspection. The planned system processes fabric video frame by frame, detects defects with YOLOv8, classifies holes/stains/weave errors/pattern breaks with a CNN, flags anomalies with an autoencoder, generates localization heatmaps, calculates an auditable four-point roll score and A/B/C/D grade, estimates yield loss, streams live evidence to a role-gated dashboard, and sends SMS/email alerts.
 
-**Current status:** a working local end-to-end prototype: upload an image/video on the single Next.js page → FastAPI → trained baseline-v2 detector → annotated media and provisional grade. See [the demo runbook](docs/Demo.md) for exact two-terminal commands, real samples, API contract and limits. Scores are explicitly class-based placeholders, not validated four-point roll grades. Live camera/ROI, fused AI, auth, databases, alerts and the full role-gated dashboard remain unimplemented. See `ai/models/README.md` for exact metrics/limitations, `docs/Memory.md` for verification and provenance gaps, and `ai/datasets/README.md` for data inventory.
+**Current status:** a working local end-to-end prototype: upload an image/video on the single Next.js page → FastAPI → trained baseline-v3 detector (`ai/models/best.pt`) → annotated media and provisional grade. See [the demo runbook](docs/Demo.md) for exact two-terminal commands, real samples, API contract and limits. Scores are explicitly class-based placeholders, not validated four-point roll grades. Live camera/ROI, fused AI, auth, databases, alerts and the full role-gated dashboard remain unimplemented. See `ai/models/README.md` for exact v3 metrics/limitations, `docs/Memory.md` for verification and provenance gaps, and `ai/datasets/README.md` for data inventory.
 
 ## Technology baseline
 
 - Website: Next.js, React, Tailwind CSS, Recharts
 - Backend: one FastAPI Python service with native WebSockets
-- AI/CV: PyTorch, Ultralytics YOLOv8, OpenCV, Albumentations
+- AI/CV: PyTorch, Ultralytics YOLOv8, OpenCV
 - Data: PostgreSQL for structured/audited records; MongoDB for defect-media documents/metadata
 - Security: JWT RBAC for Operator, Maintenance, and Manager
 - Notifications: Twilio SMS and FastAPI-Mail email
