@@ -325,7 +325,7 @@ export function buildExportSummary(input: ExportSummaryInput) {
       analysis_id: input.analysis.analysis_id,
       policy: input.analysis.policy,
       provisional: input.analysis.provisional,
-      model: "YOLOv8n · Baseline v2",
+      model: "YOLOv8n · Baseline v3",
       model_sha256: input.analysis.model_sha256,
       counting_basis: input.analysis.counting_basis,
       measured_request_ms: Math.round(input.latencyMs),

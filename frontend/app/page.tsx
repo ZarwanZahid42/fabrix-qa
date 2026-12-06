@@ -573,7 +573,7 @@ export default function HomePage() {
             {backendOnline ? "Backend Connected" : "Backend Offline"}
           </span>
 
-          <span className="model-pill">YOLOv8n · Baseline v2</span>
+          <span className="model-pill">YOLOv8n · Baseline v3</span>
 
           <button
             type="button"
