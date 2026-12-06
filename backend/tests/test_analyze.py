@@ -410,7 +410,7 @@ def test_real_pipeline(relative: str, media_type: str) -> None:
         )
         assert (
             result["model_sha256"]
-            == "d13aa10c5d724a8e5b431855ff241b4bd3dbf4ce17fb1f26cdb95e1939b8e376"
+            == "113b67e74d79c849669061a791aedadfee6842b84f6659820680aa8460322453"
         )
         assert result["provisional"]
         if media_type == "image":
