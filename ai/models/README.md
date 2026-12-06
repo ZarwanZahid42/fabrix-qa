@@ -69,7 +69,10 @@ Overall `val` metrics (`206` images):
 
 Both inference entry points default to `ai/models/best.pt` regardless of working directory.
 Options: `--weights` (trusted local checkpoint only, e.g. `ai/models/best_v2.pt` for historical comparison), `--device` (default CPU),
-`--conf` (default 0.25). Shared inference uses 640-square letterboxing, IoU 0.7, `1e-3` px float overshoot clamping,
+`--conf` (default 0.25). Shared inference uses 640-square letterboxing, IoU 0.7,
+class-agnostic NMS (`agnostic_nms=True`, so one physical defect gets one class label
+instead of overlapping `weave_error`/`hole` boxes that inflated provisional demo points),
+`1e-3` px float overshoot clamping,
 and returns boxes in original-frame pixel coordinates. Missing weights or wrong class maps
 fail explicitly; no pretrained download/fallback occurs. Only trusted PyTorch files should be loaded.
 

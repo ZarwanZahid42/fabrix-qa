@@ -102,7 +102,8 @@ by this demo.
 Prototype image/frame inference enforces the checkpoint's exact nine-name map,
 uses BGR arrays and 640-square letterboxing, and exposes original-image pixel boxes,
 confidence and model SHA-256. It is not yet the versioned production/fusion event
-contract. CPU is the portable default; confidence 0.25 and IoU 0.7 are uncalibrated
+contract. CPU is the portable default; confidence 0.25, IoU 0.7, and class-agnostic NMS
+(`agnostic_nms=True`, preventing overlapping per-class `weave_error`/`hole` boxes on one defect) are uncalibrated
 prototype settings. Missing weights fail without a pretrained fallback. No live
 AITEX tiling/merge strategy is implemented, so wide-strip inference still needs
 ROI/tiling validation. See `ai/models/README.md` for commands and measured limits.
