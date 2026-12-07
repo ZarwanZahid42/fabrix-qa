@@ -1,8 +1,8 @@
 # FabriX-QA Architecture
 
-**Version:** 1.7
-**State:** Target architecture plus implemented local detector/grading/upload-results prototype
-**Last updated:** 2026-09-13
+**Version:** 1.9
+**State:** Target architecture plus implemented local detector, OpenCV preprocessing preview, single & multi-image roll ASTM D5430-13 backend grading/baseline/certificate APIs, and upload-results workspace
+**Last updated:** 2026-12-07
 
 ## 1. Architectural principles
 
@@ -63,11 +63,11 @@ edge placement, concurrency and persistence remain open, not decided by this dem
 | Path | Responsibility | Foundation state |
 |---|---|---|
 | `frontend/` | Next.js website; future role dashboards/charts/WebSockets | Single-page upload/results demo; other routes remain placeholders |
-| `backend/app/api/` | REST routers | Analyze upload and restricted annotated-media routes implemented |
-| `backend/app/core/` | Settings, persistence lifecycle, JWT/RBAC primitives | Purpose-only placeholders |
+| `backend/app/api/` | REST routers | Single & roll-batch upload analysis (`/api/analyze`, `/analyze-roll`), annotated media, `/recalculate-grade`, `/grading/thresholds`, `/baseline/golden`, `/alerts/acknowledge`, and `/report/certificate` implemented |
+| `backend/app/core/` | Settings, persistence lifecycle, JWT/RBAC primitives | Calibration/preset defaults (`config.py`) and `X-User-Role` demo RBAC (`security.py`) implemented; DB/JWT pending |
 | `backend/app/models/` | PostgreSQL ORM models | Purpose-only placeholders |
-| `backend/app/schemas/` | Pydantic boundary contracts | Typed detector/grading/analysis demo contracts; product contracts pending |
-| `backend/app/services/` | Grading, yield, notifications, reports | Provisional demo grading and subprocess orchestration; other services placeholders |
+| `backend/app/schemas/` | Pydantic boundary contracts | Single & roll-batch ASTM D5430-13 grading, recalculation, Golden Sample, escalation, and Roll Quality Certificate contracts |
+| `backend/app/services/` | Grading, yield, notifications, reports | ASTM D5430-13 single & roll-batch grading engine, OpenCV `Preprocessed` ROI preview generator, OpenCV Golden Sample store, subprocess orchestration, and certificate compiler; notifications remain placeholders |
 | `backend/app/websockets/` | Authenticated live-event connections | Purpose-only placeholders |
 | `ai/datasets/` | Dataset instructions/manifests; raw and processed data are ignored | Five local sources audited; separate semantic and anomaly outputs |
 | `ai/training/` | Reproducible model training entry points | Colab notebook and offline tests; local runners remain placeholders |

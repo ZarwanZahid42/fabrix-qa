@@ -1,22 +1,35 @@
 # FabriX-QA Website Design Specification
 
-**Version:** 1.0 design baseline
-**State:** Single-page local demo implemented; role-gated product design below remains a target
-**Last updated:** 2026-09-13
+**Version:** 1.3 design baseline
+**State:** Single-page Warm Linen & Terracotta ASTM D5430-13 single & multi-image roll workspace implemented; multi-route role-gated product design below remains a target
+**Last updated:** 2026-12-07
 **Platform:** Website only, optimized for factory desktops and wall/line monitors
 
 ## 1. Experience principles
 
-Implemented demo at `/`: dark navy/cyan, one file-upload panel next to real annotated
-image or playable video, followed by a prominent letter grade, point/observation
-counts, class breakdown and confidence/box/frame evidence table. Explicit local
-prototype and provisional-grading disclosures appear before and after analysis.
-The page has empty, selected, analyzing, success, no-detection and error states;
-controls are labeled, focus is visible, motion respects reduced-motion preferences,
-and CSS stacks panels at narrower browser widths. No auth, sidebar, role navigation,
-heatmaps or charts are claimed. Image success and full WebM playback were verified
-in the browser; no formal accessibility or role usability audit is claimed.
-See `Demo.md` for policy/limits. The product design that follows remains future work.
+Implemented workspace at `/`: Warm Linen & Terracotta light-first theme (`#FAF8F5`
+canvas, `#FFFFFF` `rounded-2xl` cards, `#E8E2D9` borders, `#F4F0EA` dropzone and
+sub-surfaces, `#D97757` terracotta CTA, sage `#E6F3ED`/`#3A7D63`, honey amber
+`#FDF2DC`/`#A66E14`, and dusty coral `#FCEAE6`/`#C04A3A` badges) plus a header
+Light/Dark switch (`#16181D` canvas, `#1E2128` cards, `#2C303A` borders, `#252932`
+sub-surfaces). It preserves the single-page three-section layout (`01 Choose a sample`,
+`02 Detection evidence`, `03 Inspection summary`) while connecting multi-image roll
+batch upload (`+ Add more` + horizontal **Roll Batch Thumbnail Strip** with live
+color-coded `Frame K · Grade X` pills and `Analyze Roll (N Images) →` CTA), the header
+`Role: Operator | Manager` switch (`X-User-Role` header + `"Manager role required"`
+lock tooltips), Golden Sample baseline registration (`Golden Baseline Active ✓`),
+`Standard | Export Strict` grading presets, `Boxes` / `Heatmap` / `Preprocessed`
+(OpenCV grayscale + denoise + CLAHE + sage ROI boundary) / `Original` / `Zoom 1.5x`
+evidence controls with `Edge Latency: X ms · Frame K of N` overlay, honey-amber
+`Needs Review` low-confidence pills, per-frame live false-positive dismissal + `Undo`
+(`POST /recalculate-grade`), `ASTM 4-POINT GRADE` density and `X% Clean Yield (clean/total Frames)`,
+`(Max 4/frame)` roll penalty summary with per-frame breakdown and Golden Baseline
+similarity, cross-frame 2D spatial defect map with vertical X-track alignment guide
+and `"⚠ Track Alignment"` badge, dynamic preset grade bands, Grade-C / Track Alignment
+escalation toast (`POST /alerts/acknowledge`), `Export Certificate`
+(`POST /report/certificate`), session check recall strip, and `1 Boxes · 2 Heatmap · 3 Preprocessed · Z Zoom`
+keyboard shortcuts. Multi-page JWT routes and Recharts trend dashboards below
+remain future work.
 
 1. **State in three seconds:** an operator should identify line status, current roll grade, new critical defects, and connection health at a glance.
 2. **Evidence before decoration:** defect crop, heatmap, confidence, score contribution, timestamp, and source context stay close together.

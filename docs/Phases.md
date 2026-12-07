@@ -1,7 +1,7 @@
 # FabriX-QA Development Phases
 
-**Last updated:** 2026-09-13
-**Current state:** Prototype v2 detector plus verified local upload → detection → provisional grading → single-page results; scoped Phase 3/4 work complete, full phase exit gates and Phase 1 product decisions remain open
+**Last updated:** 2026-12-07
+**Current state:** Prototype v2 detector plus Module 1 OpenCV `Preprocessed` ROI preview, Module 4 single & multi-image roll ASTM D5430-13 4-point grading (`POST /analyze-roll`), OpenCV Golden Sample baseline, `X-User-Role` RBAC, and Roll Quality Certificate backend and Warm Linen & Terracotta Next.js workspace verified; full DB/JWT phase gates remain open
 **Legend:** `[ ]` not complete, `[x]` complete
 
 A checkbox is complete only when its artifact exists, relevant verification passes, and Memory plus affected docs reflect reality.
@@ -86,7 +86,7 @@ A checkbox is complete only when its artifact exists, relevant verification pass
 
 **Goal:** process bounded live/recorded streams, persist evidence, and calculate auditable roll outcomes.
 
-- [x] Implement deterministic provisional class-based grading, zero-input/combination/boundary/invalid-input tests; keep genuine four-point and normalized grades below pending.
+- [x] Implement ASTM D5430-13 4-point size/hole scoring, max-4-points-per-frame/yard cap, multi-image roll batch aggregation (`POST /analyze-roll`), OpenCV `Preprocessed` grayscale+CLAHE+ROI preview, 100 sq. yds normalization, `standard`/`export_strict` presets, `/recalculate-grade`, Clean Yield %, cross-frame X-track alignment warning, OpenCV Golden Sample baseline, `X-User-Role` demo RBAC, and `/report/certificate` with 35 passing fast backend tests; physical camera-rig calibration and DB persistence remain pending.
 - [x] Implement synchronous `POST /api/analyze` through the separate AI environment, real image/video annotation, bounded input handling, typed results and restricted annotated-media URLs; verify actual checkpoint integration.
 
 - [ ] Implement source lifecycle, reconnect, timestamps, frame IDs, and bounded backpressure.

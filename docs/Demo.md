@@ -25,8 +25,16 @@ Set-Location 'C:\FabriX-QA FYP\frontend'
 npm run dev -- --hostname 127.0.0.1 --port 3000
 ```
 
-Open `http://localhost:3000`. Select a file, press **Analyze sample**, wait for
-CPU inference, then review the real media, grade, class counts and detection table.
+Open `http://localhost:3000`. Use the top-header `Role: Operator | Manager` switch
+to test RBAC locks, upload one fabric swatch or multiple roll frame images (using
+`+ Add more` and the **Roll Batch Thumbnail Strip**), optionally register a clean
+swatch via **Set as Golden Baseline** (as Manager) or select **Standard / Export Strict**,
+press **Analyze sample →** or **Analyze Roll (N Images) →**, review
+`Boxes` / `Heatmap` / `Preprocessed` / `Original` / `Zoom 1.5x` (shortcuts `1`/`2`/`3`/`Z`),
+inspect honey-amber **Needs Review** pills and dismiss false positives per frame live,
+check the combined **ASTM 4-POINT GRADE** density and `X% Clean Yield (clean/total Frames)`,
+**SPATIAL DEFECT MAP** cross-frame track-alignment guide, and click **Export Certificate**
+to download the official Roll Quality Certificate from `POST /report/certificate`.
 Health: `http://localhost:8000/health`; interactive contract: `/docs` on that server.
 
 Verified local examples:
@@ -97,27 +105,21 @@ result history UI. Review disk use and manually remove only identified demo
 artifact directories when no longer needed. Do not use sensitive factory footage
 until authentication, retention and deployment hardening are implemented.
 
-## Provisional scoring — not an international four-point score
+## ASTM D5430-13 4-point grading & quality analytics (2026-12-02)
 
-The explicitly authorized placeholder policy is deterministic **demo-v1**:
+`backend/app/services/grading_engine.py` implements **ASTM D5430-13** physical size
+scoring using configurable `pixels_per_inch` (default `25.4`) and
+`fabric_width_inches` (default `60.0`):
 
-| Detection class | Points per observation |
-|---|---:|
-| weave_error, crease | 1 |
-| stain, foreign_object, pattern_break | 2 |
-| aitex_unmapped, tilda_unmapped | 3 |
-| hole, edge_damage | 4 |
+- **Non-hole defects (`max(width_in, height_in)`):** `<=3.0 in` = 1 pt; `>3.0–6.0 in` = 2 pts; `>6.0–9.0 in` = 3 pts; `>9.0 in` = 4 pts.
+- **Hole rule:** `<=1.0 in` = 2 pts; `>1.0 in` = 4 pts.
+- **Max 4 points per frame / 36-inch linear yard:** caps any single frame's contribution at `4` points (`capped_penalty_points`).
+- **100 sq. yds normalization:** `(capped_penalty_points * 3600) / (inspected_length_inches * fabric_width_inches)`.
+- **Buyer strictness presets:** `standard` (A `0–20`, B `21–40`, C `>40`) and `export_strict` (A `0–12`, B `13–28`, C `>28`).
+- **Additional backend endpoints:** `POST /analyze-roll` (`/api/analyze-roll`, accepting `1..24` uploaded `files` for multi-image roll aggregation with per-frame `preprocessed_image`, `heatmap_image`, `original_image`, `frame_grade`, `frame_points`, and `latency_ms`), `POST /recalculate-grade`, `GET/POST/PUT /grading/thresholds`, `GET/POST /baseline/golden` (OpenCV weave histogram + Laplacian variance + edge density), `POST /alerts/acknowledge`, and `POST /report/certificate` (also mounted under `/api/...`), with `X-User-Role` (`operator` default, `manager` required for privileged actions).
 
-Raw total bands: **A 0–4; B 5–9; C 10–19; D ≥20**. Confidence is certainty, not
-severity; boxes are not converted into physical dimensions. The two unmapped
-IDs remain untrained reserved buckets, not evidence-backed defect categories.
-Video scores count every frame observation, including the same defect repeatedly.
-Neither image nor video score is normalized by roll area. Zero observations gets
-A/0 for the unit-testable demo, **not a certificate of defect-free fabric**.
-
-Validated size-based four-point rules, buyer-approved grades, tracking/deduplication,
-physical calibration, yield loss, CNN/autoencoder fusion, heatmaps, live capture,
-JWT/RBAC, persistence, alerts and full dashboards remain unimplemented.
+Physical camera-rig calibration, video object tracking/deduplication, CNN/autoencoder
+fusion, JWT authentication, and PostgreSQL/MongoDB persistence remain future work.
 
 ## Verification
 

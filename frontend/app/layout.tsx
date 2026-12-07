@@ -5,8 +5,8 @@ import type { ReactNode } from "react";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "FabriX-QA",
-  description: "AI-powered fabric defect detection and quality grading.",
+  title: "FabriX-QA · Fabric Intelligence Workspace",
+  description: "ASTM D5430-13 AI fabric defect detection and digital quality grading.",
 };
 
 interface RootLayoutProps {
@@ -15,7 +15,7 @@ interface RootLayoutProps {
 
 export default function RootLayout({ children }: RootLayoutProps) {
   return (
-    <html lang="en">
+    <html lang="en" data-theme="light">
       <body>{children}</body>
     </html>
   );
