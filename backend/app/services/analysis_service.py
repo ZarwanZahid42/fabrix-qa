@@ -13,7 +13,7 @@ from typing import Literal
 
 from fastapi import HTTPException, UploadFile
 
-from app.core.security import UserRole
+from app.core.security import UserRole, enforce_preset_permission
 from app.schemas.analysis import (
     AnalysisResponse,
     Detection,
@@ -21,7 +21,11 @@ from app.schemas.analysis import (
     RollAnalysisResponse,
     RollFrameResult,
 )
-from app.services import baseline_service, preprocessing_service
+from app.services import (
+    baseline_service,
+    machine_report_service,
+    preprocessing_service,
+)
 from app.services.grading_engine import evaluate_inspection, evaluate_roll_inspection
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -268,6 +272,9 @@ def analyze_upload(
     file: UploadFile,
     *,
     grading_preset: GradingPreset = "standard",
+    machine_id: str | None = None,
+    inspected_by: str = "Shift Operator",
+    shift: str = "Shift A",
     pixels_per_inch: float | None = None,
     fabric_width_inches: float | None = None,
     inspected_length_inches: float | None = None,
@@ -276,9 +283,11 @@ def analyze_upload(
     user_role: UserRole = "operator",
 ) -> AnalysisResponse:
     """One request at a time; scores detections with ASTM D5430-13 4-point engine."""
+    enforce_preset_permission(grading_preset, user_role)
     _validate_threshold_overrides(
         custom_grade_a_max, custom_grade_b_max, user_role=user_role
     )
+    normalized_machine = machine_report_service.normalize_machine_id(machine_id)
     extension = Path(file.filename or "").suffix.lower()
     if extension not in IMAGE_EXTENSIONS | VIDEO_EXTENSIONS:
         raise HTTPException(415, "Choose a PNG/JPEG image or MP4/AVI/MOV/WebM video")
@@ -300,6 +309,31 @@ def analyze_upload(
             custom_grade_b_max=custom_grade_b_max,
             user_role=user_role,
         )
+        assigned_roll_id = machine_report_service.make_roll_code(response.analysis_id)
+        response = response.model_copy(
+            update={
+                "roll_id": assigned_roll_id,
+                "machine_id": normalized_machine,
+                "shift": shift,
+                "inspected_by": inspected_by,
+            }
+        )
+        (ARTIFACTS / response.analysis_id / "response.json").write_text(
+            response.model_dump_json(indent=2), encoding="utf-8"
+        )
+        machine_report_service.record_faults_for_inspection(
+            machine_id=normalized_machine,
+            roll_code=assigned_roll_id,
+            grade=response.grade,
+            track_alignment_warning=response.track_alignment_warning,
+            aligned_track_x=response.aligned_track_x,
+            aligned_defect_count=response.aligned_defect_count,
+            defect_counts={
+                name: entry.count
+                for name, entry in response.defect_breakdown_by_class.items()
+            },
+            detections=response.detections,
+        )
         return response
     finally:
         file.file.close()
@@ -310,6 +344,9 @@ def analyze_roll_uploads(
     files: list[UploadFile],
     *,
     grading_preset: GradingPreset = "standard",
+    machine_id: str | None = None,
+    inspected_by: str = "Shift Operator",
+    shift: str = "Shift A",
     pixels_per_inch: float | None = None,
     fabric_width_inches: float | None = None,
     inspected_length_inches: float | None = None,
@@ -319,9 +356,11 @@ def analyze_roll_uploads(
 ) -> RollAnalysisResponse:
     """Analyze 1..N fabric images as frames of a single fabric roll under ASTM D5430-13."""
     try:
+        enforce_preset_permission(grading_preset, user_role)
         _validate_threshold_overrides(
             custom_grade_a_max, custom_grade_b_max, user_role=user_role
         )
+        normalized_machine = machine_report_service.normalize_machine_id(machine_id)
         if not files:
             raise HTTPException(
                 422, "Upload at least one PNG/JPEG fabric image for roll analysis."
@@ -465,7 +504,7 @@ def analyze_roll_uploads(
             total_latency_ms = round(sum(f.latency_ms for f in roll_frames), 1)
 
             roll_analysis_id = uuid.uuid4().hex
-            roll_id = f"ROLL-{roll_analysis_id[:8].upper()}"
+            roll_id = machine_report_service.make_roll_code(roll_analysis_id)
             warnings = _build_warnings(
                 grading_preset=grading_preset,
                 pixels_per_inch=roll_grading.pixels_per_inch,
@@ -482,6 +521,9 @@ def analyze_roll_uploads(
             roll_response = RollAnalysisResponse(
                 **roll_grading.model_dump(),
                 roll_id=roll_id,
+                machine_id=normalized_machine,
+                shift=shift,
+                inspected_by=inspected_by,
                 analysis_id=roll_analysis_id,
                 media_type="image",
                 annotated_url=roll_frames[0].annotated_url,
@@ -505,6 +547,19 @@ def analyze_roll_uploads(
             roll_dir.mkdir(parents=True, exist_ok=True)
             (roll_dir / "response.json").write_text(
                 roll_response.model_dump_json(indent=2), encoding="utf-8"
+            )
+            machine_report_service.record_faults_for_inspection(
+                machine_id=normalized_machine,
+                roll_code=roll_id,
+                grade=roll_response.grade,
+                track_alignment_warning=roll_response.track_alignment_warning,
+                aligned_track_x=roll_response.aligned_track_x,
+                aligned_defect_count=roll_response.aligned_defect_count,
+                defect_counts={
+                    name: entry.count
+                    for name, entry in roll_response.defect_breakdown_by_class.items()
+                },
+                detections=roll_response.detections,
             )
             return roll_response
         finally:

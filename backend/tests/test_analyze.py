@@ -1,7 +1,8 @@
-"""FastAPI contract, ASTM recalculation, Golden Sample OpenCV, RBAC, and certificate tests."""
+"""FastAPI contract, ASTM recalculation, Golden Sample OpenCV, and RBAC tests."""
 
 import base64
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 import cv2
@@ -9,9 +10,14 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from app.db import database
 from app.main import app
 from app.services import analysis_service as service
-from app.services import baseline_service, preprocessing_service, report_service
+from app.services import (
+    baseline_service,
+    preprocessing_service,
+    report_service,
+)
 from app.services.grading_engine import reset_threshold_configuration
 
 client = TestClient(app)
@@ -35,13 +41,17 @@ def _woven_swatch_png(pitch: int = 8, contrast: int = 45, base: int = 180) -> by
 
 
 @pytest.fixture(autouse=True)
-def _isolated_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def _isolated_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
     reset_threshold_configuration()
     report_service.reset_escalations()
     monkeypatch.setattr(
         baseline_service, "BASELINE_FILE", tmp_path / "golden_baseline.json"
     )
     baseline_service.reset_golden_baseline_cache()
+    db_file = tmp_path / "fabrix_qa.db"
+    database.configure_database(f"sqlite:///{db_file.as_posix()}", seed=True)
+    yield
+    database.dispose_database()
 
 
 def test_analyze_contract_and_media_scope(
@@ -125,8 +135,16 @@ def test_recalculate_grade_endpoint_and_presets() -> None:
     assert std_res.json()["points_per_100_sq_yds"] == 16.0
     assert std_res.json()["grade"] == "A"
 
-    strict_res = client.post(
+    # Operator is blocked (403) from switching to Export Strict preset
+    strict_denied = client.post(
         "/api/recalculate-grade?grading_preset=export_strict", json=payload
+    )
+    assert strict_denied.status_code == 403
+
+    strict_res = client.post(
+        "/api/recalculate-grade?grading_preset=export_strict",
+        json=payload,
+        headers={"X-User-Role": "manager"},
     )
     assert strict_res.status_code == 200
     assert strict_res.json()["grade"] == "B"
@@ -135,6 +153,7 @@ def test_recalculate_grade_endpoint_and_presets() -> None:
     after_dismiss = client.post(
         "/recalculate-grade",
         json={**payload, "grading_preset": "export_strict", "dismissed_indices": [0]},
+        headers={"X-User-Role": "manager"},
     )
     assert after_dismiss.status_code == 200
     body = after_dismiss.json()
@@ -201,7 +220,7 @@ def test_golden_sample_baseline_and_weave_deviation(
     assert dev_check.json()["weave_deviation_flag"] is True
 
 
-def test_rbac_enforcement_and_roll_quality_certificate(
+def test_rbac_enforcement_header_fallback(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(service, "ARTIFACTS", tmp_path)
@@ -238,71 +257,6 @@ def test_rbac_enforcement_and_roll_quality_certificate(
     assert thresh.status_code == 200
     assert thresh.json()["presets"]["standard"]["grade_a_max"] == 18.0
 
-    # Operator blocked from claiming manager_signoff=True on certificate
-    op_forged = client.post(
-        "/report/certificate",
-        json={
-            "roll_id": "ROLL-01",
-            "detections": [],
-            "manager_signoff": True,
-        },
-    )
-    assert op_forged.status_code == 403
-
-    # Compile full Roll Quality Certificate with active + dismissed false-positive defects
-    cert = client.post(
-        "/report/certificate",
-        headers={"X-User-Role": "manager"},
-        json={
-            "roll_id": "ROLL-2026-09",
-            "grading_preset": "export_strict",
-            "inspected_length_inches": 20.0,
-            "fabric_width_inches": 60.0,
-            "image_width": 640,
-            "image_height": 640,
-            "detections": [
-                {
-                    "class_name": "hole",
-                    "confidence": 0.93,
-                    "xyxy": [100, 100, 140, 140],
-                },
-                {
-                    "class_name": "stain",
-                    "confidence": 0.39,
-                    "xyxy": [105, 300, 135, 330],
-                },
-                {
-                    "class_name": "crease",
-                    "confidence": 0.72,
-                    "xyxy": [450, 200, 500, 220],
-                },
-            ],
-            "dismissed_indices": [2],
-            "baseline_similarity_score": 94.5,
-            "weave_deviation_flag": False,
-            "operator_name": "Kaynat",
-            "manager_name": "Supervisor",
-            "manager_signoff": True,
-            "notes": "False-positive crease dismissed after visual loom check.",
-        },
-    )
-    assert cert.status_code == 200
-    body = cert.json()
-    assert body["roll_id"] == "ROLL-2026-09"
-    assert body["standard"] == "ASTM D5430-13"
-    assert body["grading_preset"] == "export_strict"
-    assert body["defect_counts"] == {
-        "active": 2,
-        "dismissed_false_positives": 1,
-        "needs_review": 1,
-    }
-    assert len(body["active_defects"]) == 2
-    assert len(body["dismissed_false_positives"]) == 1
-    assert body["alignment_warning"]["track_alignment_warning"] is True
-    assert body["baseline_comparison"]["baseline_similarity_score"] == 94.5
-    assert body["sign_off"]["manager_approved"] is True
-    assert body["sign_off"]["submitted_by_role"] == "manager"
-
 
 def test_upload_validation_and_busy(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -337,11 +291,13 @@ def test_cors_allowlist() -> None:
         headers={
             "Origin": "http://localhost:3000",
             "Access-Control-Request-Method": "POST",
-            "Access-Control-Request-Headers": "X-User-Role",
+            "Access-Control-Request-Headers": "Authorization, X-User-Role",
         },
     )
     assert allowed.headers["access-control-allow-origin"] == "http://localhost:3000"
-    assert "x-user-role" in allowed.headers["access-control-allow-headers"].lower()
+    allow_headers = allowed.headers["access-control-allow-headers"].lower()
+    assert "x-user-role" in allow_headers
+    assert "authorization" in allow_headers
     denied = client.options(
         "/api/analyze",
         headers={
@@ -380,7 +336,7 @@ def test_preprocessed_image_generation_and_roi_overlay(tmp_path: Path) -> None:
     assert border_g > border_r and border_g > border_b
 
 
-def test_analyze_roll_batch_aggregation_recalculate_and_certificate(
+def test_analyze_roll_batch_aggregation_and_recalculate(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(service, "ARTIFACTS", tmp_path)
@@ -475,26 +431,6 @@ def test_analyze_roll_batch_aggregation_recalculate_and_certificate(
     assert rec_body["track_alignment_warning"] is False
     assert rec_body["frame_summaries"][2]["frame_points"] == 0
     assert rec_body["frame_summaries"][2]["frame_grade"] == "A"
-
-    # Export Roll Quality Certificate from multi-frame roll analysis_id with dismissed index
-    cert_res = client.post(
-        "/report/certificate",
-        headers={"X-User-Role": "manager"},
-        json={
-            "analysis_id": body["analysis_id"],
-            "roll_id": body["roll_id"],
-            "dismissed_indices": [2],
-            "grading_preset": "standard",
-            "manager_signoff": True,
-        },
-    )
-    assert cert_res.status_code == 200
-    cert_body = cert_res.json()
-    assert cert_body["roll_id"] == body["roll_id"]
-    assert cert_body["total_roll_penalty_points"] == 4
-    assert cert_body["clean_frames_count"] == 2
-    assert cert_body["total_frames"] == 3
-    assert len(cert_body["frame_summaries"]) == 3
 
     # Non-image file rejected on /api/analyze-roll with 415
     bad_roll = client.post(

@@ -8,10 +8,10 @@
 
 | Field | Value |
 |---|---|
-| Date | 2026-12-07 |
+| Date | 2026-12-10 |
 | Branch observed | `features/kaynat` |
-| Active stage | Supplied v2 detector plus Module 1 OpenCV `Preprocessed` ROI preview, Module 4 `POST /analyze-roll` multi-image roll batch ASTM D5430-13 aggregation, OpenCV Golden Sample baseline, `X-User-Role` RBAC, and Roll Quality Certificate backend + Warm Linen & Terracotta Next.js workspace verified; full DB/JWT exit gates remain open |
-| Product implementation | Offline preprocessing, image/file-video detector, OpenCV runtime preprocessing preview, single & multi-image roll ASTM D5430-13 backend grading/recalculation/certificate engine, OpenCV Golden Sample store, and connected single-page Warm Linen & Terracotta Next.js workspace |
+| Active stage | Supplied v2 detector plus Module 1 OpenCV `Preprocessed` ROI preview, Module 4 `POST /analyze-roll` multi-image roll batch ASTM D5430-13 aggregation, SQLite-backed users & machine defect reports (`/maintenance`), Argon2id + PyJWT 3-role & shift authentication (`/login`, `/signup`, `/auth/*`), OpenCV Golden Sample baseline, and Warm Linen & Terracotta Next.js workspace verified; roll history, yield analytics, and downloadable Roll Quality Certificate features removed for teammate implementation |
+| Product implementation | Offline preprocessing, image/file-video detector, OpenCV runtime preprocessing preview, single & multi-image roll ASTM D5430-13 backend grading/recalculation engine, SQLAlchemy SQLite persistence (`users` with `employee_id` & `default_shift`, `machine_reports`), Argon2id + HS256 JWT 3-role + shift RBAC (`operator`, `manager`, `maintenance`), OpenCV Golden Sample store, and connected Warm Linen & Terracotta Next.js workspace (`/login`, `/signup`, `/` Inspect, `/maintenance`) |
 | Next task | Rehearse single-sample and multi-image roll batch workflows with independent real fabric frames; validate physical camera-rig pixel-to-inch calibration and temporal video tracking before extending to multi-route DB/JWT workflows |
 | Team/product constraint | Two-person student team; website only; one FastAPI backend |
 

@@ -1,4 +1,4 @@
-// Warm Linen & Terracotta single-page ASTM D5430-13 workspace with multi-image roll batch upload, Preprocessed view, RBAC, Golden Sample, and certificate export.
+// Warm Linen & Terracotta single-page ASTM D5430-13 Inspect workspace backed by persistent WorkspaceProvider across tabs.
 "use client";
 
 import {
@@ -8,98 +8,46 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type DragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import Link from "next/link";
+import { WorkspaceHeader } from "../components/WorkspaceHeader";
+import {
+  useWorkspace,
+  type SelectedFrameItem,
+  type SessionCheckItem,
+} from "../components/WorkspaceProvider";
+import { useAuth } from "../lib/auth";
 import {
   API_BASE,
+  LOOM_IDS,
   MANAGER_REQUIRED_TOOLTIP,
-  ROLE_STORAGE_KEY,
   acknowledgeEscalationApi,
   analyzeFile,
   analyzeRollFiles,
-  canPerformManagerAction,
-  checkBackendHealth,
   computeSpatialMapPoints,
-  fetchGoldenBaseline,
   formatCleanYieldFrames,
   formatDefectLabel,
   formatDensityAndYield,
   formatEdgeLatency,
   formatFrameLatencyBadge,
+  formatRoleLabel,
   getGradeBandsForPreset,
-  normalizeRole,
   recalculateAstmInspection,
   requestRecalculateGrade,
-  requestRollCertificate,
   uploadGoldenBaseline,
   type Analysis,
-  type GoldenBaselineStatus,
   type GradingPreset,
   type MediaDimensions,
-  type UserRole,
-  type ViewMode,
 } from "../lib/analysis";
-
-type ThemeMode = "light" | "dark";
-
-interface SelectedFrameItem {
-  localId: string;
-  file: File;
-  fileName: string;
-  fileSize: number;
-  originalUrl: string;
-  thumbnailUrl: string | null;
-  dimensions: MediaDimensions | null;
-}
-
-interface SessionCheckItem {
-  id: string;
-  checkNumber: number;
-  frames: SelectedFrameItem[];
-  labelName: string;
-  analysis: Analysis;
-  gradingPreset: GradingPreset;
-  latencyMs: number;
-  dismissedIndices: number[];
-  approved: boolean;
-  approvedByRole: UserRole | null;
-  toastClosed: boolean;
-}
 
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 const MAX_ROLL_FRAMES = 24;
-const ROLE_CHANGE_EVENT = "fabrix-role-change";
 const PROGRESS_LABELS = [
   "1. Preprocessing frame",
   "2. YOLOv8n detection",
   "3. 4-point grade",
 ] as const;
-
-function subscribeToRoleStore(callback: () => void): () => void {
-  if (typeof window === "undefined") return () => {};
-  window.addEventListener("storage", callback);
-  window.addEventListener(ROLE_CHANGE_EVENT, callback);
-  return () => {
-    window.removeEventListener("storage", callback);
-    window.removeEventListener(ROLE_CHANGE_EVENT, callback);
-  };
-}
-
-function getRoleSnapshot(): UserRole {
-  if (typeof window === "undefined") return "operator";
-  try {
-    return normalizeRole(window.localStorage.getItem(ROLE_STORAGE_KEY));
-  } catch {
-    return "operator";
-  }
-}
-
-function getServerRoleSnapshot(): UserRole {
-  return "operator";
-}
 
 function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
@@ -144,99 +92,63 @@ export default function HomePage() {
   const heatmapFilterId = useId().replace(/:/g, "");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const addMoreInputRef = useRef<HTMLInputElement>(null);
-  const objectUrlsRef = useRef<Set<string>>(new Set());
-  const nextCheckNumberRef = useRef(1);
-  const localFrameSeqRef = useRef(1);
+  const { shift } = useAuth();
 
-  // Persisted RBAC Role (Operator default | Manager)
-  const role = useSyncExternalStore(
-    subscribeToRoleStore,
-    getRoleSnapshot,
-    getServerRoleSnapshot,
-  );
-  const isManager = canPerformManagerAction(role);
+  const {
+    role,
+    isManager,
+    setBackendOnline,
+    showDemoBanner,
+    setShowDemoBanner,
+    goldenBaseline,
+    setGoldenBaseline,
+    machineId,
+    setMachineId,
+    gradingPreset,
+    setGradingPreset,
+    selectedFrames,
+    setSelectedFrames,
+    activeFrameIndex,
+    setActiveFrameIndex,
+    result,
+    setResult,
+    latencyMs,
+    setLatencyMs,
+    dismissedIndices,
+    setDismissedIndices,
+    approved,
+    setApproved,
+    approvedByRole,
+    setApprovedByRole,
+    toastClosed,
+    setToastClosed,
+    viewMode,
+    setViewMode,
+    zoomed,
+    setZoomed,
+    analysisStage,
+    setAnalysisStage,
+    failedStage,
+    setFailedStage,
+    error,
+    setError,
+    mediaError,
+    setMediaError,
+    showAllPills,
+    setShowAllPills,
+    sessionChecks,
+    setSessionChecks,
+    activeSessionId,
+    setActiveSessionId,
+    objectUrlsRef,
+    nextCheckNumberRef,
+    localFrameSeqRef,
+  } = useWorkspace();
 
-  // Theme & global workspace banners
-  const [theme, setTheme] = useState<ThemeMode>("light");
-  const [backendOnline, setBackendOnline] = useState<boolean>(false);
-  const [showDemoBanner, setShowDemoBanner] = useState<boolean>(true);
   const [isDragging, setIsDragging] = useState<boolean>(false);
-
-  // Golden Sample Baseline & Buyer Grading Preset
-  const [goldenBaseline, setGoldenBaseline] = useState<GoldenBaselineStatus>({
-    configured: false,
-  });
   const [savingBaseline, setSavingBaseline] = useState<boolean>(false);
-  const [gradingPreset, setGradingPreset] = useState<GradingPreset>("standard");
-
-  // Active sample / multi-image roll batch state
-  const [selectedFrames, setSelectedFrames] = useState<SelectedFrameItem[]>([]);
-  const [activeFrameIndex, setActiveFrameIndex] = useState<number>(0);
-
-  const [result, setResult] = useState<Analysis | null>(null);
-  const [latencyMs, setLatencyMs] = useState<number>(0);
-  const [dismissedIndices, setDismissedIndices] = useState<number[]>([]);
-  const [approved, setApproved] = useState<boolean>(false);
-  const [approvedByRole, setApprovedByRole] = useState<UserRole | null>(null);
-  const [toastClosed, setToastClosed] = useState<boolean>(false);
   const [acknowledgingAlert, setAcknowledgingAlert] = useState<boolean>(false);
-  const [exportingCert, setExportingCert] = useState<boolean>(false);
-
-  // View controls & progress state
-  const [viewMode, setViewMode] = useState<ViewMode>("boxes");
-  const [zoomed, setZoomed] = useState<boolean>(false);
   const [busy, setBusy] = useState<boolean>(false);
-  const [analysisStage, setAnalysisStage] = useState<0 | 1 | 2 | 3>(0);
-  const [failedStage, setFailedStage] = useState<number | null>(null);
-  const [error, setError] = useState<string>("");
-  const [mediaError, setMediaError] = useState<boolean>(false);
-  const [showAllPills, setShowAllPills] = useState<boolean>(false);
-
-  // Session history
-  const [sessionChecks, setSessionChecks] = useState<SessionCheckItem[]>([]);
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-
-  // Sync theme attribute to <html>
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-  }, [theme]);
-
-  // Cleanup session blob URLs only on page unmount
-  useEffect(() => {
-    const registry = objectUrlsRef.current;
-    return () => {
-      registry.forEach((url) => URL.revokeObjectURL(url));
-      registry.clear();
-    };
-  }, []);
-
-  // Poll FastAPI /health & inspect Golden Sample Baseline status
-  useEffect(() => {
-    let active = true;
-    const poll = async () => {
-      const ok = await checkBackendHealth(role);
-      if (!active) return;
-      setBackendOnline(ok);
-      if (ok) {
-        try {
-          const baseline = await fetchGoldenBaseline(role);
-          if (active) {
-            setGoldenBaseline(baseline);
-          }
-        } catch {
-          // Ignore transient baseline fetch errors during background polling.
-        }
-      }
-    };
-    void poll();
-    const timer = window.setInterval(() => {
-      void poll();
-    }, 15_000);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, [role]);
 
   // Keyboard shortcuts: 1 Boxes, 2 Heatmap, 3 Preprocessed, 4 Original, Z Zoom
   useEffect(() => {
@@ -266,7 +178,7 @@ export default function HomePage() {
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
+  }, [setViewMode, setZoomed]);
 
   const dismissedSet = useMemo(
     () => new Set<number>(dismissedIndices),
@@ -345,7 +257,6 @@ export default function HomePage() {
     ],
   );
 
-  // All active markers across the entire roll (for Card 3 SPATIAL DEFECT MAP)
   const allRollSpatialPoints = useMemo(
     () =>
       result
@@ -369,7 +280,6 @@ export default function HomePage() {
     ],
   );
 
-  // Active markers belonging solely to the currently viewed frame in 02 Detection evidence
   const activeFrameSpatialPoints = useMemo(() => {
     if (!result) return [];
     if (result.media_type === "video") return allRollSpatialPoints;
@@ -450,7 +360,7 @@ export default function HomePage() {
         ),
       );
     },
-    [],
+    [setSessionChecks],
   );
 
   const syncBackendRecalculation = useCallback(
@@ -479,19 +389,6 @@ export default function HomePage() {
     },
     [result, primaryWidth, primaryHeight, frameDimensionsList, role],
   );
-
-  function selectUserRole(nextRole: UserRole) {
-    try {
-      window.localStorage.setItem(ROLE_STORAGE_KEY, nextRole);
-      window.dispatchEvent(new Event(ROLE_CHANGE_EVENT));
-    } catch {
-      // Ignore storage write blocks in restricted private contexts.
-    }
-  }
-
-  function toggleTheme() {
-    setTheme((prev) => (prev === "light" ? "dark" : "light"));
-  }
 
   function openFilePicker() {
     if (busy) return;
@@ -756,12 +653,14 @@ export default function HomePage() {
               signal: controller.signal,
               role,
               gradingPreset,
+              machineId,
             },
           )
         : await analyzeFile(selectedFrames[0].file, {
             signal: controller.signal,
             role,
             gradingPreset,
+            machineId,
           });
 
       const elapsed = Math.max(1, Math.round(performance.now() - startedAt));
@@ -783,7 +682,7 @@ export default function HomePage() {
 
       const labelName =
         selectedFrames.length > 1
-          ? `Roll (${selectedFrames.length} Frames)`
+          ? `${analysis.roll_id ?? "Roll"} (${selectedFrames.length} Frames)`
           : selectedFrames[0].fileName;
 
       const entry: SessionCheckItem = {
@@ -791,6 +690,7 @@ export default function HomePage() {
         checkNumber,
         frames: selectedFrames,
         labelName,
+        machineId,
         analysis,
         gradingPreset,
         latencyMs: elapsed,
@@ -943,65 +843,6 @@ export default function HomePage() {
     syncSessionItem(activeSessionId, { toastClosed: true });
   }
 
-  async function handleExportCertificate() {
-    if (!result || exportingCert) return;
-    setExportingCert(true);
-    setError("");
-    try {
-      const sampleSummary =
-        selectedFrames.length > 1
-          ? `Roll batch (${selectedFrames.length} frames): ${selectedFrames.map((f) => f.fileName).join(", ")}`
-          : activeSelectedFrame
-            ? `Sample: ${activeSelectedFrame.fileName}`
-            : undefined;
-
-      const cert = await requestRollCertificate(
-        {
-          analysisId: result.analysis_id,
-          rollId: result.roll_id ?? undefined,
-          detections: result.detections,
-          dismissedIndices,
-          gradingPreset,
-          pixelsPerInch: recalculated.pixelsPerInch,
-          fabricWidthInches: recalculated.fabricWidthInches,
-          inspectedLengthInches: recalculated.inspectedLengthInches,
-          imageWidth: primaryWidth,
-          imageHeight: primaryHeight,
-          framesProcessed: recalculated.totalFrames,
-          frameDimensions:
-            result.media_type === "video" ? undefined : frameDimensionsList,
-          mediaType: result.media_type,
-          baselineSimilarityScore: result.baseline_similarity_score,
-          weaveDeviationFlag: result.weave_deviation_flag,
-          operatorVerified: approved,
-          managerSignoff: isManager && approved,
-          notes: sampleSummary,
-        },
-        role,
-      );
-
-      const blob = new Blob([JSON.stringify(cert, null, 2)], {
-        type: "application/json",
-      });
-      const downloadUrl = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = downloadUrl;
-      anchor.download = `fabrix-qa-certificate-${cert.roll_id.toLowerCase()}.json`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
-    } catch (failure) {
-      setError(
-        failure instanceof Error
-          ? failure.message
-          : "Could not export Roll Quality Certificate.",
-      );
-    } finally {
-      setExportingCert(false);
-    }
-  }
-
   function restoreSessionCheck(item: SessionCheckItem) {
     if (busy) return;
     setError("");
@@ -1011,6 +852,7 @@ export default function HomePage() {
 
     setSelectedFrames(item.frames);
     setActiveFrameIndex(0);
+    setMachineId(item.machineId);
     setResult(item.analysis);
     setGradingPreset(item.gradingPreset);
     setLatencyMs(item.latencyMs);
@@ -1022,7 +864,6 @@ export default function HomePage() {
     setActiveSessionId(item.id);
   }
 
-  // Resolve media URLs for the currently active frame in 02 Detection evidence
   const frameAnnotatedUrl = result
     ? activeResultFrame
       ? `${API_BASE}${activeResultFrame.annotated_url}`
@@ -1087,106 +928,8 @@ export default function HomePage() {
 
   return (
     <main className="workspace-shell">
-      {/* Top Header */}
-      <header className="top-header">
-        <Link className="brand-group" href="/" aria-label="FabriX-QA home">
-          <span className="fx-logo" aria-hidden="true">
-            Fx
-          </span>
-          <span className="brand-titles">
-            <span className="brand-name">FabriX-QA</span>
-            <span className="brand-subtitle">
-              Fabric Intelligence Workspace
-            </span>
-          </span>
-        </Link>
-
-        <div className="header-controls">
-          <span
-            className={`status-pill ${backendOnline ? "is-online" : "is-offline"}`}
-            role="status"
-            aria-live="polite"
-          >
-            <span className="pulse-dot" aria-hidden="true" />
-            {backendOnline ? "Backend Connected" : "Backend Offline"}
-          </span>
-
-          {/* RBAC Role Switch: Operator | Manager */}
-          <div
-            className="role-segmented"
-            role="group"
-            aria-label="Active user role"
-          >
-            <span className="role-segmented-label">Role:</span>
-            <button
-              type="button"
-              className={`role-option-btn ${role === "operator" ? "is-active" : ""}`}
-              aria-pressed={role === "operator"}
-              onClick={() => selectUserRole("operator")}
-            >
-              Operator
-            </button>
-            <button
-              type="button"
-              className={`role-option-btn ${role === "manager" ? "is-active-manager" : ""}`}
-              aria-pressed={role === "manager"}
-              onClick={() => selectUserRole("manager")}
-            >
-              Manager
-            </button>
-          </div>
-
-          <span className="model-pill">YOLOv8n · Baseline v2</span>
-
-          <button
-            type="button"
-            role="switch"
-            aria-checked={theme === "dark"}
-            aria-label="Toggle light and dark theme"
-            className="theme-switch"
-            onClick={toggleTheme}
-            title={
-              theme === "light" ? "Switch to dark mode" : "Switch to light mode"
-            }
-          >
-            <span
-              className={`theme-switch-option ${theme === "light" ? "is-active" : ""}`}
-              aria-hidden="true"
-            >
-              <svg
-                width="15"
-                height="15"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <circle cx="12" cy="12" r="4" />
-                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
-              </svg>
-            </span>
-            <span
-              className={`theme-switch-option ${theme === "dark" ? "is-active" : ""}`}
-              aria-hidden="true"
-            >
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
-              </svg>
-            </span>
-          </button>
-        </div>
-      </header>
+      {/* Shared Top Header with Inspect | Roll History & Analytics switcher */}
+      <WorkspaceHeader />
 
       {/* Compact Dismissible Demo Banner */}
       {showDemoBanner && (
@@ -1194,9 +937,10 @@ export default function HomePage() {
           <div className="demo-pill-content">
             <span className="demo-pill-dot" aria-hidden="true" />
             <span>
-              <strong>ASTM D5430-13 4-Point Roll Engine</strong> · Default 25.4
-              px/in calibration · Active role:{" "}
-              <strong>{role === "manager" ? "Manager" : "Operator"}</strong>
+              <strong>ASTM D5430-13 4-Point Roll Engine</strong> · Active loom:{" "}
+              <strong>{machineId}</strong> · <strong>{shift}</strong> · SQLite
+              roll &amp; machine faults auto-persist · Signed in as:{" "}
+              <strong>{formatRoleLabel(role)}</strong>
             </span>
           </div>
           <button
@@ -1477,8 +1221,30 @@ export default function HomePage() {
               </div>
             )}
 
-            {/* Golden Sample Baseline & Grading Preset Controls */}
+            {/* Loom Selection, Golden Sample Baseline & Grading Preset Controls */}
             <div className="sample-controls-box">
+              <div className="control-row">
+                <span className="control-label">Machine / Loom</span>
+                <div
+                  className="preset-segmented"
+                  role="group"
+                  aria-label="Machine or Loom"
+                >
+                  {LOOM_IDS.map((loom) => (
+                    <button
+                      key={loom}
+                      type="button"
+                      className={`preset-btn ${machineId === loom ? "is-active" : ""}`}
+                      aria-pressed={machineId === loom}
+                      disabled={busy}
+                      onClick={() => setMachineId(loom)}
+                    >
+                      {loom}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="control-row">
                 <span className="control-label">Golden Reference</span>
                 <div
@@ -2069,16 +1835,6 @@ export default function HomePage() {
                   : "Verified by Operator ✓"
                 : "Approve Grade"}
             </button>
-            <button
-              type="button"
-              className="action-btn is-primary-outline"
-              disabled={!result || exportingCert}
-              onClick={() => {
-                void handleExportCertificate();
-              }}
-            >
-              {exportingCert ? "Exporting…" : "Export Certificate"}
-            </button>
           </div>
         </div>
 
@@ -2157,7 +1913,6 @@ export default function HomePage() {
                 role="img"
                 aria-label={`2D fabric roll defect map with ${allRollSpatialPoints.length} active defect markers`}
               >
-                {/* Swatch grid lines */}
                 <line
                   x1="40"
                   y1="0"
@@ -2199,7 +1954,6 @@ export default function HomePage() {
                   strokeOpacity="0.09"
                 />
 
-                {/* Vertical alignment guide line when >=2 defects align within +/-5% X-track across the roll */}
                 {result &&
                   recalculated.trackAlignmentWarning &&
                   recalculated.alignedTrackX !== null && (

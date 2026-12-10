@@ -6,11 +6,47 @@ export const API_BASE = (
 
 export type Grade = "A" | "B" | "C" | "D";
 export type GradingPreset = "standard" | "export_strict";
-export type UserRole = "operator" | "manager";
+export type UserRole = "operator" | "manager" | "maintenance";
+export type FactoryShift = "Shift A" | "Shift B" | "Shift C";
+export type LoomId = "LOOM-01" | "LOOM-02" | "LOOM-03";
 export type ViewMode = "boxes" | "heatmap" | "preprocessed" | "original";
 
+export const FACTORY_SHIFTS: ReadonlyArray<FactoryShift> = [
+  "Shift A",
+  "Shift B",
+  "Shift C",
+];
+export const LOOM_IDS: ReadonlyArray<LoomId> = [
+  "LOOM-01",
+  "LOOM-02",
+  "LOOM-03",
+];
 export const MANAGER_REQUIRED_TOOLTIP = "Manager role required";
 export const ROLE_STORAGE_KEY = "fabrix_qa_role";
+export const AUTH_STORAGE_KEY = "fabrix_qa_auth";
+
+export interface AuthUser {
+  id: number;
+  employee_id: string;
+  full_name: string;
+  email: string;
+  role: UserRole;
+  shift: FactoryShift;
+  created_at: string;
+}
+
+export interface AuthSession {
+  access_token: string;
+  token_type: "bearer";
+  user: AuthUser;
+}
+
+export class AuthUnauthorizedError extends Error {
+  constructor(message = "Session expired or invalid. Please sign in again.") {
+    super(message);
+    this.name = "AuthUnauthorizedError";
+  }
+}
 
 export interface Detection {
   class_name: string;
@@ -61,6 +97,9 @@ export interface RollFrameResult {
 
 export interface Analysis {
   roll_id?: string | null;
+  machine_id: string;
+  shift: FactoryShift;
+  inspected_by: string;
   analysis_id: string;
   media_type: "image" | "video";
   annotated_url: string;
@@ -199,48 +238,6 @@ export interface GoldenBaselineStatus {
   std_intensity?: number | null;
 }
 
-export interface RollQualityCertificate {
-  certificate_id: string;
-  roll_id: string;
-  analysis_id: string | null;
-  issued_at: string;
-  standard: string;
-  grading_preset: GradingPreset;
-  calibration: Record<string, number>;
-  points_per_100_sq_yds: number;
-  total_roll_penalty_points?: number;
-  capped_penalty_points: number;
-  raw_penalty_points: number;
-  final_grade: Grade;
-  clean_yield_percent: number;
-  clean_frames_count?: number;
-  total_frames?: number;
-  frame_summaries?: FrameGradeSummary[];
-  defect_counts: Record<string, number>;
-  active_defects: unknown[];
-  dismissed_false_positives: unknown[];
-  alignment_warning: {
-    track_alignment_warning: boolean;
-    message: string | null;
-    aligned_track_x: number | null;
-    aligned_defect_count: number;
-  };
-  baseline_comparison: {
-    baseline_configured: boolean;
-    baseline_similarity_score: number | null;
-    weave_deviation_flag: boolean;
-  };
-  sign_off: {
-    submitted_by_role: UserRole;
-    operator_name: string | null;
-    manager_name: string | null;
-    operator_verified: boolean;
-    manager_approved: boolean;
-    signed_off_at: string;
-    notes: string | null;
-  };
-}
-
 export interface GradeBandItem {
   grade: "A" | "B" | "C";
   label: string;
@@ -298,17 +295,160 @@ export function canPerformManagerAction(role: UserRole): boolean {
 }
 
 export function normalizeRole(raw: unknown): UserRole {
-  return raw === "manager" ? "manager" : "operator";
+  if (raw === "manager") return "manager";
+  if (raw === "maintenance") return "maintenance";
+  return "operator";
+}
+
+export function normalizeLoomId(raw: unknown): LoomId {
+  if (raw === "LOOM-02") return "LOOM-02";
+  if (raw === "LOOM-03") return "LOOM-03";
+  return "LOOM-01";
+}
+
+export function normalizeShift(raw: unknown): FactoryShift {
+  if (raw === "Shift B") return "Shift B";
+  if (raw === "Shift C") return "Shift C";
+  return "Shift A";
+}
+
+export interface PasswordStrengthResult {
+  level: 0 | 1 | 2 | 3;
+  label: "Empty" | "Weak" | "Fair" | "Strong";
+}
+
+export function evaluatePasswordStrength(
+  password: string,
+): PasswordStrengthResult {
+  if (!password) {
+    return { level: 0, label: "Empty" };
+  }
+  const hasLower = /[a-z]/.test(password);
+  const hasUpper = /[A-Z]/.test(password);
+  const hasDigit = /\d/.test(password);
+  const hasSymbol = /[^A-Za-z0-9]/.test(password);
+  const classes = [hasLower, hasUpper, hasDigit, hasSymbol].filter(
+    Boolean,
+  ).length;
+
+  if (password.length < 8 || classes <= 1) {
+    return { level: 1, label: "Weak" };
+  }
+  if (
+    (password.length >= 10 && classes >= 3) ||
+    (password.length >= 8 && classes === 4)
+  ) {
+    return { level: 3, label: "Strong" };
+  }
+  return { level: 2, label: "Fair" };
+}
+
+export function formatRoleLabel(role: UserRole): string {
+  if (role === "manager") return "Manager";
+  if (role === "maintenance") return "Maintenance";
+  return "Operator";
+}
+
+export function defaultRouteForRole(role: UserRole): string {
+  return role === "maintenance" ? "/maintenance" : "/";
+}
+
+export function canAccessRoute(role: UserRole, pathname: string): boolean {
+  if (pathname === "/") {
+    return role === "operator" || role === "manager";
+  }
+  if (pathname.startsWith("/maintenance")) {
+    return role === "maintenance" || role === "manager";
+  }
+  return true;
+}
+
+export function parseAuthResponse(value: unknown): AuthSession {
+  if (
+    !record(value) ||
+    typeof value.access_token !== "string" ||
+    value.access_token.trim().length < 12 ||
+    !record(value.user) ||
+    !number(value.user.id) ||
+    typeof value.user.full_name !== "string" ||
+    value.user.full_name.trim().length === 0 ||
+    typeof value.user.email !== "string" ||
+    value.user.email.trim().length === 0 ||
+    typeof value.user.role !== "string" ||
+    !["operator", "manager", "maintenance"].includes(value.user.role)
+  ) {
+    throw new Error("Unexpected authentication payload returned by backend.");
+  }
+  const normalizedUserRole = normalizeRole(value.user.role);
+  const fallbackEmpId =
+    normalizedUserRole === "manager"
+      ? "MGR-01"
+      : normalizedUserRole === "maintenance"
+        ? "MNT-04"
+        : "OP-101";
+  return {
+    access_token: value.access_token,
+    token_type: "bearer",
+    user: {
+      id: value.user.id,
+      employee_id:
+        typeof value.user.employee_id === "string" &&
+        value.user.employee_id.trim().length > 0
+          ? value.user.employee_id.trim().toUpperCase()
+          : fallbackEmpId,
+      full_name: value.user.full_name,
+      email: value.user.email,
+      role: normalizedUserRole,
+      shift: normalizeShift(value.user.shift),
+      created_at:
+        typeof value.user.created_at === "string"
+          ? value.user.created_at
+          : new Date().toISOString(),
+    },
+  };
+}
+
+export function parseStoredAuthJson(rawJson: string | null): AuthSession | null {
+  if (!rawJson) return null;
+  try {
+    const decoded: unknown = JSON.parse(rawJson);
+    return parseAuthResponse(decoded);
+  } catch {
+    return null;
+  }
+}
+
+export function readStoredAuthSession(): AuthSession | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw =
+      window.localStorage.getItem(AUTH_STORAGE_KEY) ??
+      window.sessionStorage.getItem(AUTH_STORAGE_KEY);
+    return parseStoredAuthJson(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function readStoredAuthToken(): string | null {
+  return readStoredAuthSession()?.access_token ?? null;
 }
 
 export function buildRoleHeaders(
   role: UserRole,
   extra?: Record<string, string>,
+  explicitToken?: string | null,
 ): Record<string, string> {
-  return {
+  const token =
+    explicitToken !== undefined ? explicitToken : readStoredAuthToken();
+  const headers: Record<string, string> = {
     ...extra,
     "X-User-Role": role,
   };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
 }
 
 export function getGradeBandsForPreset(
@@ -898,6 +1038,16 @@ export function parseAnalysis(value: unknown): Analysis {
 
   return {
     roll_id: typeof value.roll_id === "string" ? value.roll_id : null,
+    machine_id:
+      typeof value.machine_id === "string" && value.machine_id.trim().length > 0
+        ? value.machine_id
+        : "LOOM-01",
+    shift: normalizeShift(value.shift),
+    inspected_by:
+      typeof value.inspected_by === "string" &&
+      value.inspected_by.trim().length > 0
+        ? value.inspected_by
+        : "Shift Operator",
     analysis_id: value.analysis_id,
     media_type: value.media_type as "image" | "video",
     annotated_url: value.annotated_url,
@@ -1181,6 +1331,7 @@ export interface AnalyzeRequestOptions {
   signal: AbortSignal;
   role?: UserRole;
   gradingPreset?: GradingPreset;
+  machineId?: string;
 }
 
 export async function analyzeFile(
@@ -1193,12 +1344,17 @@ export async function analyzeFile(
       : optionsOrSignal;
   const role = opts.role ?? "operator";
   const preset = opts.gradingPreset ?? "standard";
+  const machineId = opts.machineId ?? "LOOM-01";
 
   const form = new FormData();
   form.append("file", file);
   form.append("grading_preset", preset);
+  form.append("machine_id", machineId);
 
-  const query = new URLSearchParams({ grading_preset: preset });
+  const query = new URLSearchParams({
+    grading_preset: preset,
+    machine_id: machineId,
+  });
   const response = await fetch(`${API_BASE}/api/analyze?${query.toString()}`, {
     method: "POST",
     headers: buildRoleHeaders(role),
@@ -1226,14 +1382,19 @@ export async function analyzeRollFiles(
       : optionsOrSignal;
   const role = opts.role ?? "operator";
   const preset = opts.gradingPreset ?? "standard";
+  const machineId = opts.machineId ?? "LOOM-01";
 
   const form = new FormData();
   files.forEach((file) => {
     form.append("files", file);
   });
   form.append("grading_preset", preset);
+  form.append("machine_id", machineId);
 
-  const query = new URLSearchParams({ grading_preset: preset });
+  const query = new URLSearchParams({
+    grading_preset: preset,
+    machine_id: machineId,
+  });
   const response = await fetch(`${API_BASE}/analyze-roll?${query.toString()}`, {
     method: "POST",
     headers: buildRoleHeaders(role),
@@ -1344,82 +1505,339 @@ export async function acknowledgeEscalationApi(
   }
 }
 
-export interface CertificateApiInput {
-  analysisId: string;
-  rollId?: string;
-  detections: Detection[];
-  dismissedIndices: number[];
-  gradingPreset: GradingPreset;
-  pixelsPerInch: number;
-  fabricWidthInches: number;
-  inspectedLengthInches: number;
-  imageWidth: number | null;
-  imageHeight: number | null;
-  framesProcessed: number;
-  frameDimensions?: ReadonlyArray<MediaDimensions | null>;
-  mediaType: "image" | "video";
-  baselineSimilarityScore: number | null;
-  weaveDeviationFlag: boolean;
-  operatorVerified: boolean;
-  managerSignoff: boolean;
-  notes?: string;
+export type ThemeMode = "light" | "dark";
+export const THEME_STORAGE_KEY = "fabrix_qa_theme";
+
+export function normalizeTheme(raw: unknown): ThemeMode {
+  return raw === "dark" ? "dark" : "light";
 }
 
-export async function requestRollCertificate(
-  input: CertificateApiInput,
-  role: UserRole,
-  signal?: AbortSignal,
-): Promise<RollQualityCertificate> {
-  const frameDimsPayload =
-    input.frameDimensions && input.frameDimensions.length > 0
-      ? input.frameDimensions.map((d) =>
-          d ? [d.width, d.height] : [null, null],
-        )
-      : null;
+// --- Module 7 JWT Authentication, Public Certificate Verification & Machine Health APIs ---
 
-  const response = await fetch(`${API_BASE}/report/certificate`, {
+export async function loginUserApi(
+  input: {
+    identifier: string;
+    password: string;
+    shift?: FactoryShift;
+    remember_shift?: boolean;
+  },
+  signal?: AbortSignal,
+): Promise<AuthSession> {
+  const response = await fetch(`${API_BASE}/auth/login`, {
     method: "POST",
-    headers: buildRoleHeaders(role, { "Content-Type": "application/json" }),
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      roll_id:
-        input.rollId ?? `ROLL-${input.analysisId.slice(0, 8).toUpperCase()}`,
-      analysis_id: input.analysisId,
-      detections: input.detections.map((d) => ({
-        class_name: d.class_name,
-        confidence: d.confidence,
-        xyxy: d.xyxy,
-        frame_index: d.frame_index,
-        time_seconds: d.time_seconds,
-      })),
-      dismissed_indices: input.dismissedIndices,
-      grading_preset: input.gradingPreset,
-      pixels_per_inch: input.pixelsPerInch,
-      fabric_width_inches: input.fabricWidthInches,
-      inspected_length_inches: input.inspectedLengthInches,
-      image_width: input.imageWidth,
-      image_height: input.imageHeight,
-      frames_processed: input.framesProcessed,
-      frame_dimensions: frameDimsPayload,
-      media_type: input.mediaType,
-      baseline_similarity_score: input.baselineSimilarityScore,
-      weave_deviation_flag: input.weaveDeviationFlag,
-      operator_verified: input.operatorVerified,
-      manager_signoff: role === "manager" && input.managerSignoff,
-      notes: input.notes ?? null,
+      identifier: input.identifier.trim(),
+      password: input.password,
+      shift: input.shift ?? "Shift A",
+      remember_shift: input.remember_shift ?? true,
     }),
     signal,
   });
-  const payload: unknown = await response.json();
-  if (
-    !response.ok ||
-    !record(payload) ||
-    typeof payload.roll_id !== "string"
-  ) {
+  const payload: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
     throw new Error(
       record(payload) && typeof payload.detail === "string"
         ? payload.detail
-        : `Certificate export failed (${response.status}).`,
+        : `Sign-in failed (${response.status}).`,
     );
   }
-  return payload as unknown as RollQualityCertificate;
+  return parseAuthResponse(payload);
+}
+
+export async function signupUserApi(
+  input: {
+    full_name: string;
+    employee_id: string;
+    email: string;
+    password: string;
+    role: UserRole;
+    shift: FactoryShift;
+  },
+  signal?: AbortSignal,
+): Promise<AuthSession> {
+  const response = await fetch(`${API_BASE}/auth/signup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      full_name: input.full_name.trim(),
+      employee_id: input.employee_id.trim().toUpperCase(),
+      email: input.email.trim().toLowerCase(),
+      password: input.password,
+      role: input.role,
+      shift: input.shift,
+    }),
+    signal,
+  });
+  const payload: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const detailMsg =
+      record(payload) && typeof payload.detail === "string"
+        ? payload.detail
+        : record(payload) && Array.isArray(payload.detail)
+          ? payload.detail
+              .map((err) =>
+                record(err) && typeof err.msg === "string" ? err.msg : "",
+              )
+              .filter(Boolean)
+              .join(" ")
+          : "";
+    throw new Error(detailMsg || `Account registration failed (${response.status}).`);
+  }
+  return parseAuthResponse(payload);
+}
+
+export async function fetchCurrentUserApi(
+  token: string,
+  signal?: AbortSignal,
+): Promise<AuthSession> {
+  const response = await fetch(`${API_BASE}/auth/me`, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    cache: "no-store",
+    signal,
+  });
+  const payload: unknown = await response.json().catch(() => null);
+  if (response.status === 401) {
+    throw new AuthUnauthorizedError(
+      record(payload) && typeof payload.detail === "string"
+        ? payload.detail
+        : "Session expired or invalid. Please sign in again.",
+    );
+  }
+  if (!response.ok) {
+    throw new Error(
+      record(payload) && typeof payload.detail === "string"
+        ? payload.detail
+        : `Session verification failed (${response.status}).`,
+    );
+  }
+  return parseAuthResponse(payload);
+}
+
+export type MachineIssueType =
+  | "Track Alignment Drift"
+  | "Repeated Hole Pattern"
+  | "Oil Contamination"
+  | "Grade-C Threshold Exceeded";
+export type MachineSeverity = "Warning" | "Critical";
+export type MachineReportStatus = "Open" | "Resolved";
+export type LoomHealthStatus = "Healthy" | "Warning" | "Critical";
+
+export interface MachineReportItem {
+  id: number;
+  report_code: string;
+  machine_id: string;
+  roll_code: string;
+  issue_type: string;
+  severity: MachineSeverity;
+  defect_count: number;
+  x_track_percent: number | null;
+  status: MachineReportStatus;
+  resolved_by: string | null;
+  resolution_note: string | null;
+  resolved_at: string | null;
+  created_at: string;
+}
+
+export interface LoomHealthCard {
+  machine_id: string;
+  status: LoomHealthStatus;
+  open_reports_count: number;
+  total_rolls_inspected: number;
+  average_clean_yield_percent: number;
+  recurring_track_warning: boolean;
+  latest_x_track_percent: number | null;
+}
+
+export interface MachineHealthSummary {
+  active_looms_monitored: number;
+  open_maintenance_alerts: number;
+  most_frequent_fault: string;
+  most_frequent_fault_count: number;
+  resolved_issues_count: number;
+  looms: LoomHealthCard[];
+}
+
+export function parseMachineReportItem(
+  item: unknown,
+  idx = 0,
+): MachineReportItem {
+  if (
+    !record(item) ||
+    !number(item.id) ||
+    typeof item.machine_id !== "string" ||
+    typeof item.roll_code !== "string" ||
+    typeof item.issue_type !== "string" ||
+    typeof item.severity !== "string" ||
+    !["Warning", "Critical"].includes(item.severity) ||
+    typeof item.status !== "string" ||
+    !["Open", "Resolved"].includes(item.status) ||
+    typeof item.created_at !== "string"
+  ) {
+    throw new Error(`Invalid machine defect report at index ${idx}.`);
+  }
+  return {
+    id: item.id,
+    report_code:
+      typeof item.report_code === "string"
+        ? item.report_code
+        : `MNT-${String(item.id).padStart(3, "0")}`,
+    machine_id: item.machine_id,
+    roll_code: item.roll_code,
+    issue_type: item.issue_type,
+    severity: item.severity as MachineSeverity,
+    defect_count: number(item.defect_count) ? item.defect_count : 1,
+    x_track_percent: number(item.x_track_percent) ? item.x_track_percent : null,
+    status: item.status as MachineReportStatus,
+    resolved_by: typeof item.resolved_by === "string" ? item.resolved_by : null,
+    resolution_note:
+      typeof item.resolution_note === "string" ? item.resolution_note : null,
+    resolved_at: typeof item.resolved_at === "string" ? item.resolved_at : null,
+    created_at: item.created_at,
+  };
+}
+
+export function parseMachineReportsList(value: unknown): MachineReportItem[] {
+  if (!Array.isArray(value)) {
+    throw new Error("Unexpected machine defect reports payload from backend.");
+  }
+  return value.map((item, idx) => parseMachineReportItem(item, idx));
+}
+
+export function parseMachineHealthSummary(
+  value: unknown,
+): MachineHealthSummary {
+  if (
+    !record(value) ||
+    !number(value.active_looms_monitored) ||
+    !number(value.open_maintenance_alerts) ||
+    typeof value.most_frequent_fault !== "string" ||
+    !number(value.resolved_issues_count) ||
+    !Array.isArray(value.looms)
+  ) {
+    throw new Error("Unexpected machine health summary payload from backend.");
+  }
+  const looms: LoomHealthCard[] = value.looms.map((loom, idx) => {
+    if (
+      !record(loom) ||
+      typeof loom.machine_id !== "string" ||
+      typeof loom.status !== "string" ||
+      !["Healthy", "Warning", "Critical"].includes(loom.status) ||
+      !number(loom.total_rolls_inspected) ||
+      !number(loom.average_clean_yield_percent)
+    ) {
+      throw new Error(`Invalid loom health card at index ${idx}.`);
+    }
+    return {
+      machine_id: loom.machine_id,
+      status: loom.status as LoomHealthStatus,
+      open_reports_count: number(loom.open_reports_count)
+        ? loom.open_reports_count
+        : 0,
+      total_rolls_inspected: loom.total_rolls_inspected,
+      average_clean_yield_percent: loom.average_clean_yield_percent,
+      recurring_track_warning: Boolean(loom.recurring_track_warning),
+      latest_x_track_percent: number(loom.latest_x_track_percent)
+        ? loom.latest_x_track_percent
+        : null,
+    };
+  });
+
+  return {
+    active_looms_monitored: value.active_looms_monitored,
+    open_maintenance_alerts: value.open_maintenance_alerts,
+    most_frequent_fault: value.most_frequent_fault,
+    most_frequent_fault_count: number(value.most_frequent_fault_count)
+      ? value.most_frequent_fault_count
+      : 0,
+    resolved_issues_count: value.resolved_issues_count,
+    looms,
+  };
+}
+
+export async function fetchMachineHealthSummary(
+  role: UserRole = "maintenance",
+  signal?: AbortSignal,
+): Promise<MachineHealthSummary> {
+  const response = await fetch(`${API_BASE}/machines/summary`, {
+    method: "GET",
+    headers: buildRoleHeaders(role),
+    cache: "no-store",
+    signal,
+  });
+  const payload: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(
+      record(payload) && typeof payload.detail === "string"
+        ? payload.detail
+        : `Could not load machine health summary (${response.status}).`,
+    );
+  }
+  return parseMachineHealthSummary(payload);
+}
+
+export async function fetchMachineReports(
+  options: {
+    machineId?: string;
+    status?: "ALL" | "Open" | "Resolved";
+    role?: UserRole;
+    signal?: AbortSignal;
+  } = {},
+): Promise<MachineReportItem[]> {
+  const role = options.role ?? "maintenance";
+  const query = new URLSearchParams();
+  if (options.machineId && options.machineId !== "ALL") {
+    query.set("machine_id", options.machineId);
+  }
+  if (options.status && options.status !== "ALL") {
+    query.set("status", options.status);
+  }
+  const qs = query.toString();
+  const response = await fetch(
+    `${API_BASE}/machines/reports${qs ? `?${qs}` : ""}`,
+    {
+      method: "GET",
+      headers: buildRoleHeaders(role),
+      cache: "no-store",
+      signal: options.signal,
+    },
+  );
+  const payload: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(
+      record(payload) && typeof payload.detail === "string"
+        ? payload.detail
+        : `Could not load machine defect reports (${response.status}).`,
+    );
+  }
+  return parseMachineReportsList(payload);
+}
+
+export async function resolveMachineReportApi(
+  reportId: number,
+  resolutionNote: string,
+  role: UserRole = "maintenance",
+  signal?: AbortSignal,
+): Promise<MachineReportItem> {
+  const response = await fetch(
+    `${API_BASE}/machines/reports/${encodeURIComponent(String(reportId))}/resolve`,
+    {
+      method: "PATCH",
+      headers: buildRoleHeaders(role, { "Content-Type": "application/json" }),
+      body: JSON.stringify({ resolution_note: resolutionNote.trim() }),
+      signal,
+    },
+  );
+  const payload: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(
+      record(payload) && typeof payload.detail === "string"
+        ? payload.detail
+        : `Could not mark machine report resolved (${response.status}).`,
+    );
+  }
+  return parseMachineReportItem(payload);
 }

@@ -4,7 +4,14 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
 
-from app.core.security import UserRole, get_current_role, require_manager
+from app.core.security import (
+    AuthenticatedPrincipal,
+    UserRole,
+    enforce_preset_permission,
+    get_current_role,
+    require_inspector,
+    require_manager,
+)
 from app.schemas.analysis import GradingPreset
 from app.schemas.grading import (
     GoldenBaselineStatus,
@@ -26,16 +33,17 @@ router = APIRouter(tags=["grading"])
 @router.post("/recalculate-grade", response_model=RecalculateGradeResponse)
 def recalculate_grade(
     payload: RecalculateGradeRequest,
-    role: Annotated[UserRole, Depends(get_current_role)],
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_inspector)],
     grading_preset: Annotated[GradingPreset | None, Query()] = None,
 ) -> RecalculateGradeResponse:
     """Recalculate ASTM 4-point score and grade after operator false-positive review."""
+    role = principal.role
     if (
         payload.custom_grade_a_max is not None or payload.custom_grade_b_max is not None
     ) and role != "manager":
         raise HTTPException(
             403,
-            "Forbidden: manager role required ('X-User-Role: manager') to override strictness thresholds.",
+            "Forbidden: manager role required to override strictness thresholds.",
         )
     if (payload.custom_grade_a_max is None) != (payload.custom_grade_b_max is None):
         raise HTTPException(
@@ -52,6 +60,7 @@ def recalculate_grade(
         )
 
     effective_preset = grading_preset or payload.grading_preset
+    enforce_preset_permission(effective_preset, role)
     summary, active_scored, dismissed_scored, frame_summaries = (
         evaluate_roll_inspection(
             payload.detections,

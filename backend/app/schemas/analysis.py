@@ -100,6 +100,10 @@ class FrameGradeSummary(BaseModel):
 class AnalysisResponse(GradingResult):
     """Enriched /api/analyze response preserving all existing frontend fields."""
 
+    roll_id: str | None = None
+    machine_id: str = "LOOM-01"
+    shift: str = "Shift A"
+    inspected_by: str = "Shift Operator"
     analysis_id: str
     media_type: Literal["image", "video"]
     annotated_url: str
@@ -115,7 +119,7 @@ class AnalysisResponse(GradingResult):
     baseline_similarity_score: float | None = None
     weave_deviation_flag: bool = False
     latency_ms: float = Field(default=0.0, ge=0)
-    user_role: Literal["operator", "manager"] = "operator"
+    user_role: Literal["operator", "manager", "maintenance"] = "operator"
 
 
 class RollFrameResult(BaseModel):
@@ -146,6 +150,9 @@ class RollAnalysisResponse(GradingResult):
     """Aggregated multi-image roll ASTM D5430-13 grading response with per-frame evidence."""
 
     roll_id: str
+    machine_id: str = "LOOM-01"
+    shift: str = "Shift A"
+    inspected_by: str = "Shift Operator"
     analysis_id: str
     media_type: Literal["image"] = "image"
     annotated_url: str
@@ -163,4 +170,4 @@ class RollAnalysisResponse(GradingResult):
     baseline_similarity_score: float | None = None
     weave_deviation_flag: bool = False
     latency_ms: float = Field(default=0.0, ge=0)
-    user_role: Literal["operator", "manager"] = "operator"
+    user_role: Literal["operator", "manager", "maintenance"] = "operator"

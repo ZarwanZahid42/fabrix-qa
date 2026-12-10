@@ -5,15 +5,25 @@ import {
   MANAGER_REQUIRED_TOOLTIP,
   assignAstmDefectPoints,
   buildRoleHeaders,
+  canAccessRoute,
   canPerformManagerAction,
   computeSpatialMapPoints,
+  defaultRouteForRole,
+  evaluatePasswordStrength,
   formatCleanYieldFrames,
   formatDensityAndYield,
   formatEdgeLatency,
   formatFrameLatencyBadge,
+  formatRoleLabel,
   getGradeBandsForPreset,
+  normalizeLoomId,
   normalizeRole,
+  normalizeShift,
+  normalizeTheme,
   parseAnalysis,
+  parseAuthResponse,
+  parseMachineHealthSummary,
+  parseMachineReportsList,
   parseRollAnalysis,
   recalculateAstmInspection,
 } from "../lib/analysis.ts";
@@ -388,4 +398,142 @@ test("enforces RBAC role helpers, headers, and multi-frame spatial map filtering
   assert.equal(pts.length, 1);
   assert.equal(pts[0].needsReview, true);
   assert.equal(pts[0].frameIndex, 0);
+});
+
+test("normalizes theme persistence helper", () => {
+  assert.equal(normalizeTheme("dark"), "dark");
+  assert.equal(normalizeTheme("light"), "light");
+  assert.equal(normalizeTheme(null), "light");
+});
+
+test("enforces Module 7 three-role JWT routing, auth parsing, loom IDs, and machine report contracts", () => {
+  assert.equal(normalizeRole("maintenance"), "maintenance");
+  assert.equal(formatRoleLabel("maintenance"), "Maintenance");
+  assert.equal(defaultRouteForRole("operator"), "/");
+  assert.equal(defaultRouteForRole("manager"), "/");
+  assert.equal(defaultRouteForRole("maintenance"), "/maintenance");
+
+  assert.equal(canAccessRoute("operator", "/"), true);
+  assert.equal(canAccessRoute("operator", "/maintenance"), false);
+
+  assert.equal(canAccessRoute("maintenance", "/"), false);
+  assert.equal(canAccessRoute("maintenance", "/maintenance"), true);
+
+  assert.equal(canAccessRoute("manager", "/"), true);
+  assert.equal(canAccessRoute("manager", "/maintenance"), true);
+
+  assert.equal(normalizeLoomId("LOOM-03"), "LOOM-03");
+  assert.equal(normalizeLoomId("UNKNOWN"), "LOOM-01");
+
+  assert.deepEqual(
+    buildRoleHeaders("maintenance", { "Content-Type": "application/json" }, "jwt.token.value"),
+    {
+      "Content-Type": "application/json",
+      "X-User-Role": "maintenance",
+      Authorization: "Bearer jwt.token.value",
+    },
+  );
+
+  const authSession = parseAuthResponse({
+    access_token: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig",
+    token_type: "bearer",
+    user: {
+      id: 3,
+      full_name: "Bilal Ahmed",
+      email: "maintenance@fabrix.com",
+      role: "maintenance",
+      created_at: "2026-12-07T10:00:00+00:00",
+    },
+  });
+  assert.equal(authSession.user.role, "maintenance");
+  assert.equal(authSession.user.full_name, "Bilal Ahmed");
+  assert.throws(() => parseAuthResponse({ access_token: "short" }));
+
+  const machineSummary = parseMachineHealthSummary({
+    active_looms_monitored: 3,
+    open_maintenance_alerts: 3,
+    most_frequent_fault: "Track Alignment Drift",
+    most_frequent_fault_count: 2,
+    resolved_issues_count: 1,
+    looms: [
+      {
+        machine_id: "LOOM-01",
+        status: "Healthy",
+        open_reports_count: 0,
+        total_rolls_inspected: 2,
+        average_clean_yield_percent: 93.75,
+        recurring_track_warning: false,
+        latest_x_track_percent: null,
+      },
+      {
+        machine_id: "LOOM-03",
+        status: "Critical",
+        open_reports_count: 2,
+        total_rolls_inspected: 2,
+        average_clean_yield_percent: 72.9,
+        recurring_track_warning: true,
+        latest_x_track_percent: 34.0,
+      },
+    ],
+  });
+  assert.equal(machineSummary.active_looms_monitored, 3);
+  assert.equal(machineSummary.looms[1].status, "Critical");
+  assert.equal(machineSummary.looms[1].recurring_track_warning, true);
+
+  const machineReports = parseMachineReportsList([
+    {
+      id: 2,
+      report_code: "MNT-002",
+      machine_id: "LOOM-02",
+      roll_code: "ROLL-2026-003",
+      issue_type: "Oil Contamination",
+      severity: "Warning",
+      defect_count: 2,
+      x_track_percent: null,
+      status: "Open",
+      resolved_by: null,
+      resolution_note: null,
+      resolved_at: null,
+      created_at: "2026-12-05T09:15:00+00:00",
+    },
+  ]);
+  assert.equal(machineReports.length, 1);
+  assert.equal(machineReports[0].report_code, "MNT-002");
+  assert.equal(machineReports[0].status, "Open");
+
+  assert.equal(normalizeShift("Shift B"), "Shift B");
+  assert.equal(normalizeShift("Shift C"), "Shift C");
+  assert.equal(normalizeShift("unknown"), "Shift A");
+
+  assert.deepEqual(evaluatePasswordStrength(""), { level: 0, label: "Empty" });
+  assert.deepEqual(evaluatePasswordStrength("short1"), { level: 1, label: "Weak" });
+  assert.deepEqual(evaluatePasswordStrength("onlyletters"), {
+    level: 1,
+    label: "Weak",
+  });
+  assert.deepEqual(evaluatePasswordStrength("Fabrix12"), {
+    level: 2,
+    label: "Fair",
+  });
+  assert.deepEqual(evaluatePasswordStrength("Password123!"), {
+    level: 3,
+    label: "Strong",
+  });
+
+  const shiftSession = parseAuthResponse({
+    access_token: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.shift.sig",
+    token_type: "bearer",
+    user: {
+      id: 1,
+      employee_id: "op-101",
+      full_name: "Ayesha Tariq",
+      email: "operator@fabrix.com",
+      role: "operator",
+      shift: "Shift C",
+      created_at: "2026-12-08T00:10:00+00:00",
+    },
+  });
+  assert.equal(shiftSession.user.employee_id, "OP-101");
+  assert.equal(shiftSession.user.shift, "Shift C");
+
 });
