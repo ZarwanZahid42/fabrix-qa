@@ -1,6 +1,6 @@
-// Route: /auth/login
-// Module: JWT Authentication Login
-// TODO: Login form with role-based redirect (Operator/Maintenance/Manager)
-export default function LoginPage() {
-  return <div>Login Page — Placeholder</div>;
+// Legacy /auth/login route redirecting visitors cleanly to the Module 7 /login screen.
+import { redirect } from "next/navigation";
+
+export default function LegacyAuthLoginRedirect() {
+  redirect("/login");
 }

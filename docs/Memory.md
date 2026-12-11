@@ -8,11 +8,11 @@
 
 | Field | Value |
 |---|---|
-| Date | 2026-12-02 |
-| Branch observed | `features/zarwan` merging `origin/dev` (combining Zarwan's v3 pipeline + warm-worker reliability fixes with Kaynat's Warm Linen & Terracotta inspection workspace) |
-| Active stage | Supplied v2 detector, persistent warm NDJSON AI worker, Warm Linen & Terracotta light/dark single-page inspection workspace, and v3 dataset/evaluation/Colab preparation tooling (Tasks 1–7) verified locally; v3 dataset rebuild, retraining, full phase exit gates, and Phase 1 product decisions remain open |
-| Product implementation | Offline preprocessing (config-driven sources, MVTec subtype remap, weak-label detector exclusion, class-balance caps, cross-source audit), Colab v3 notebook, offline confusion-matrix evaluator, persistent warm NDJSON AI worker, image/file-video detector, provisional grading, FastAPI upload/results API, and Warm Linen & Terracotta Next.js inspection workspace with live false-positive review |
-| Next task | Rehearse the merged inspection workspace with real samples; optionally download vetted stain/printed-pattern data, rebuild into a fresh `processed_v3` directory, and run v3 Colab training; validate standard/buyer grading policy and physical/temporal counting before live roll inspection |
+| Date | 2026-12-11 |
+| Branch observed | `features/kaynat` |
+| Active stage | Merged `dev` (persistent warm AI worker, artifact cleanup, `ai/evaluation/`, `ai/preprocessing/audit_sources.py`) into `features/kaynat` while preserving Module 1 OpenCV `Preprocessed` ROI preview, Module 4 `POST /analyze-roll` multi-image roll batch ASTM D5430-13 aggregation, SQLite-backed users & machine defect reports (`/maintenance`), Argon2id + PyJWT 3-role & shift authentication (`/login`, `/signup`, `/auth/*`), OpenCV Golden Sample baseline, and Warm Linen & Terracotta Next.js workspace |
+| Product implementation | Offline preprocessing, image/file-video detector, OpenCV runtime preprocessing preview, single & multi-image roll ASTM D5430-13 backend grading/recalculation engine, SQLAlchemy SQLite persistence (`users` with `employee_id` & `default_shift`, `machine_reports`), Argon2id + HS256 JWT 3-role + shift RBAC (`operator`, `manager`, `maintenance`), OpenCV Golden Sample store, and connected Warm Linen & Terracotta Next.js workspace (`/login`, `/signup`, `/` Inspect, `/maintenance`) |
+| Next task | Rehearse single-sample and multi-image roll batch workflows with independent real fabric frames; validate physical camera-rig pixel-to-inch calibration and temporal video tracking before extending to multi-route DB/JWT workflows |
 | Team/product constraint | Two-person student team; website only; one FastAPI backend |
 
 The repository now contains a verified loopback-only upload → real YOLO detection → provisional grading → browser results prototype, plus offline preparation/training tooling and the original Docker scaffold. See `docs/Demo.md` for exact run commands, API contract and limits. It does **not** contain authoritative size/area-based four-point scoring, physical-roll tracking/deduplication, authentication, database models/migrations, live camera/ROI, CNN/autoencoder fusion, heatmaps, alerts, reports or the full role-gated dashboard. Demo points/grades are explicitly placeholders, not quality certification.
@@ -32,30 +32,39 @@ The repository now contains a verified loopback-only upload → real YOLO detect
 
 ### Frontend
 
-- Next.js App Router shell with React, Tailwind CSS, and Recharts dependencies.
-- Root `/` is a working single-page Warm Linen & Terracotta light-first inspection workspace (with a header Light/Dark mode switch) preserving the three-section flow (`01 Choose a sample`, `02 Detection evidence`, `03 Inspection summary`). It includes live `/health` backend status polling, a compact dismissible demo-mode banner, floating Grade C/D escalation toast, instant dropzone thumbnail + `width×height` preview, 3-step analysis progress checklist, `Boxes` / `Heatmap` (bbox-derived spatial density overlay) / `Original` + `Zoom 1.5x` evidence controls, measured Edge Latency badge, interactive false-positive pill dismissal with one-click `Undo` and live `demo-v1` grade/point recalculation, 2D normalized `SPATIAL DEFECT MAP`, operator verification toggle, JSON summary export, clickable session history strip, and keyboard shortcuts (`1`, `2`, `3`, `Z`). File input value is cleared on selection so the same file can be re-picked repeatedly, and Analyze is synchronously guarded via `inFlight` ref and disabled while a request is in flight.
-- Planned dashboard/auth pages from the earlier scaffold remain non-functional placeholder views.
-- `lib/analysis.ts` implements typed, runtime-validated multipart requests to `NEXT_PUBLIC_API_URL` (with safe text-first parsing against plain-text/empty non-JSON error bodies), `/health` checks, live recalculation, normalized spatial coordinate mapping, latency formatting and auditable JSON export helpers; legacy auth/WebSocket utilities remain placeholders. Seven local unit tests in `tests/analysis.test.mjs` cover contracts, non-JSON error handling, recalculation, grade boundaries, spatial coordinates and export provenance.
-- No Node.js backend, Socket.IO, state library, auth behavior, Recharts views, or production role UI is implemented. Next's automatic agent-rule generation is disabled to preserve the human-maintained root instructions.
+- Next.js App Router shell with React, Tailwind CSS, and Recharts dependencies (`build` script uses `next build --webpack` so production builds succeed on both Ubuntu CI and Windows WASM SWC hosts).
+- Root `/` is a working single-page Warm Linen & Terracotta light-first inspection workspace (with Light/Dark switch) preserving `01 Choose a sample`, `02 Detection evidence`, and `03 Inspection summary` and wired end-to-end to all ASTM D5430-13 backend APIs:
+  - Header `Role: Operator | Manager` segmented switch persisted in `localStorage`, sending `X-User-Role` on every request and locking Manager-only controls (`Set as Golden Baseline`, `Export Strict`, and `Acknowledge` alert) with a `"Manager role required"` tooltip in Operator mode.
+  - Floating coral escalation toast triggered on `grade === "C"` or `track_alignment_warning === true` (`POST /alerts/acknowledge`).
+  - Golden Sample baseline registration (`POST/GET /baseline/golden`) with `"Golden Baseline Active ✓"` badge, plus `Grading Preset: Standard | Export Strict` selector.
+  - Multi-image roll upload (`multiple` PNG/JPEG selection + `+ Add more`), horizontal **Roll Batch Thumbnail Strip** (`Roll Batch: N Frames Selected`) with per-frame mini previews, active terracotta selection border, and live color-coded frame grade badges (`Frame 1 · Grade A`, `Frame 2 · Grade B`, etc.), plus `Analyze Roll (N Images) →` / `Analyze sample →` CTA.
+  - `02 Detection evidence` mode bar in exact order `Boxes`, `Heatmap`, `Preprocessed` (OpenCV grayscale + denoise + CLAHE + sage ROI boundary preview), `Original`, plus `Zoom 1.5x`, `Edge Latency: X ms · Frame K of N` overlay badge, and keyboard shortcuts `1 Boxes · 2 Heatmap · 3 Preprocessed · Z Zoom` (plus `4` for `Original`).
+  - Confidence-weighted honey-amber `Needs Review` pills (`25%–45%` confidence) and per-frame false-positive dismissal + `Undo` synced with `/recalculate-grade`, updating both the frame's thumbnail grade badge and combined roll metrics live.
+  - Real `ASTM 4-POINT GRADE` card (`pts / 100 sq. yds` and `X% Clean Yield (clean/total Frames)`), `PENALTY POINTS` card (`total_roll_penalty_points` with `(Max 4/frame)` per-frame breakdown + Golden Baseline similarity), cross-frame `SPATIAL DEFECT MAP` with vertical X-track alignment guide line + `"⚠ Track Alignment"` pill, dynamic `GRADE BANDS`, and multi-frame `Export Certificate` (`POST /report/certificate`), plus session recall strip.
+- Planned multi-route dashboard/auth pages from the earlier scaffold remain non-functional placeholder views.
+- `lib/analysis.ts` implements typed runtime-checked single & multi-image roll ASTM D5430-13 API clients (`analyzeFile`, `analyzeRollFiles`, `parseRollAnalysis`), `X-User-Role` headers, and synchronized multi-frame recalculation helpers, verified by 6 unit tests in `tests/analysis.test.mjs`.
+- No Node.js backend, Socket.IO, state library, cryptographic JWT auth, Recharts trend views, or multi-page role UI is implemented. Next's automatic agent-rule generation is disabled to preserve root `AGENTS.md`.
 
 ### Backend
 
-- FastAPI exposes `/health`, synchronous `POST /api/analyze` and restricted `GET /api/results/{analysis_id}/{filename}` for completed annotated PNG/WebM media, with loopback CORS allowlisting.
-- `tests/test_health.py` boots the application with FastAPI TestClient and verifies `/health` returns HTTP 200 plus the exact service-status payload; this prevents pytest exit code 5 while preserving a useful smoke contract.
-- The TestClient dependency is explicitly pinned as `httpx2==2.12.0`, verified for the currently resolved Starlette 1.6.0. Runtime verification confirms TestClient uses `httpx2`; `httpx==0.28.1` is also installed independently through FastAPI-Mail's requirements.
-- `backend/venv` is a local Python 3.12.13 environment with the pinned backend requirements installed and `pip check` passing. It is ignored by Git.
-- `app/api`, `core`, `models`, `schemas`, `services`, and `websockets` exist.
-- Typed analysis/detection schemas, demo grading and upload orchestration are implemented with tests. All unrelated feature modules, database connections, JWT helpers and WebSocket management remain placeholders. Backend invokes the separate AI venv via one lazy persistent warm NDJSON subprocess serialized under a bounded 15-second lock (with 3-attempt startup retry, crash auto-restart, 120-second per-job timeout reset, clean FastAPI lifespan shutdown, and 24-hour startup pruning of stale `artifacts/demo/<uuid>` folders), not a second network service or queue.
+- FastAPI exposes `/health`, backward-compatible `POST /api/analyze` (now returning `preprocessed_image` and `latency_ms`), multi-image roll batch `POST /analyze-roll` (`/api/analyze-roll`), restricted `GET /api/results/{analysis_id}/{filename}` for completed annotated PNG/WebM media, multi-frame-aware `POST /recalculate-grade` (`/api/recalculate-grade`), `GET/POST/PUT /grading/thresholds` (`/api/grading/thresholds`), `GET/POST /baseline/golden` (`/api/baseline/golden`), `POST /alerts/acknowledge` & `GET /alerts/escalations` (`/api/alerts/...`), and multi-frame `POST /report/certificate` (`/api/report/certificate`), with loopback CORS allowlisting (`Content-Type` and `X-User-Role`).
+- `app/services/preprocessing_service.py` generates Module 1 OpenCV `preprocessed_image` base64 PNG data URLs (grayscale conversion, bilateral/Gaussian noise reduction, CLAHE + subtle weave contrast enhancement, and a subtle `#3A7D63` sage-green active ROI boundary rectangle), plus bounded per-frame `original_image` and thermal `heatmap_image` data URLs for roll batch frames without exposing raw uploaded files on `/api/results/...`.
+- `app/services/grading_engine.py` (`evaluate_inspection` and `evaluate_roll_inspection`) implements the **ASTM D5430-13 4-Point Digital Grading & Quality Analytics Engine**: configurable `pixels_per_inch` (default `25.4`) and `fabric_width_inches` (default `60.0`), physical size-band points (`<=3 in` 1 pt, `<=6 in` 2 pts, `<=9 in` 3 pts, `>9 in` 4 pts, plus Hole rule `<=1 in` 2 pts / `>1 in` 4 pts), per-frame Max 4 Points cap summed into `total_roll_penalty_points`, roll-length 100 sq. yds normalization, `standard` (`0–20` A, `21–40` B, `>40` C) vs. `export_strict` (`0–12` A, `13–28` B, `>28` C) buyer presets, confidence-weighted review flags (`needs_review: true` below `0.45`), `clean_yield_percent = (clean_frames_count / total_frames) * 100`, per-frame `FrameGradeSummary` breakdowns, and cross-frame `±5%` normalized X-track recurring defect alignment warnings.
+- `app/services/baseline_service.py` provides an in-memory + JSON-file-backed Golden Sample store using OpenCV (`opencv-python-headless==5.0.0.93` + `numpy==2.5.2`, matching `ai/requirements.txt` pins) to compute 32-bin grayscale histograms, Laplacian variance, and Canny edge density and evaluate `baseline_similarity_score` (`0–100%`) plus `weave_deviation_flag` during `/api/analyze`.
+- `app/core/security.py` enforces lightweight header RBAC (`X-User-Role: operator` default or `manager`), returning `403 Forbidden` when operators attempt manager-restricted actions (setting Golden Sample baseline, acknowledging Grade-C escalations, overriding strictness thresholds, or issuing manager-approved certificates). Signed JWT/Argon2 user authentication and PostgreSQL/MongoDB persistence remain future Phase 3 work.
+- `tests/test_health.py`, `tests/test_grading_engine.py`, and `tests/test_analyze.py` verify 35 fast unit/API tests (plus 3 opt-in real-checkpoint integration tests).
+- The TestClient dependency is explicitly pinned as `httpx2==2.12.0`; `httpx` is also installed independently through FastAPI-Mail's requirements.
+- Backend invokes the separate AI venv as a bounded private subprocess for YOLO inference, not a second network service or queue.
 - Backend Dockerfile targets Python 3.12.
 
 ### AI and edge
 
-- AI directories exist for datasets, evaluation, notebooks, training, inference, models, and preprocessing.
-- `ai/venv` is a separate local Python 3.12 environment with the complete pinned AI/CV stack installed and `pip check` passing. The 2026-09-05 and 2026-12-01 runs report Python 3.12.14; prior setup verification reported 3.12.13. This task did not install or upgrade dependencies or runtimes. The environment is ignored by Git.
+- AI directories exist for datasets, notebooks, training, inference, models, and preprocessing.
+- `ai/venv` is a separate local Python 3.12 environment with the complete pinned AI/CV stack installed and `pip check` passing. The 2026-09-05 run reports Python 3.12.14; prior setup verification reported 3.12.13. This task did not install or upgrade dependencies or runtimes. The environment is ignored by Git.
 - The default Windows/PyPI install was verified as CPU-only: PyTorch `2.13.0+cpu`, torchvision `0.28.0+cpu`, `torch.version.cuda is None`, and CUDA is unavailable. OpenCV 5.0.0, Ultralytics 8.4.133, and Albumentations 2.0.8 import together.
-- Baseline v2 is now supplied at `ai/models/best.pt` with `validation_metrics.json`, and is the adopted prototype detector. Exact report mAP50 is 0.7397368457536011 and mAP50-95 is 0.46414946906810284. Checkpoint loading and real image/video inference are verified locally. `ai/evaluation/confusion_matrix.py` provides offline `val` (and opt-in `--include-test`, never `train`) per-class and per-source confusion matrix, P/R/F1, and 101-point AP50/AP50-95 reporting into ignored `artifacts/`. The Colab notebook remains the training entry point; local training runners and live ROI patch extraction remain placeholders. Historical v1 infinite loss is not diagnosed by successful v2 inference.
+- Baseline v2 is now supplied at `ai/models/best.pt` with `validation_metrics.json`, and is the adopted prototype detector. Exact report mAP50 is 0.7397368457536011 and mAP50-95 is 0.46414946906810284. Checkpoint loading and real image/video inference are verified locally. The Colab notebook remains the training entry point; local training runners and live ROI patch extraction remain placeholders. Historical v1 infinite loss is not diagnosed by successful v2 inference.
 - `ai/inference/run_detection.py` provides shared checkpoint loading, exact nine-class-map checks, BGR frame inference, original-pixel boxes and image annotation. `edge/stream_handler.py` uses it for bounded every-frame file-video annotation, verified encoding, per-frame logs and model provenance; VP8/WebM now supports browser playback. `ai/inference/analyze_upload.py` bridges the FastAPI demo to these existing entry points. ROI, live capture/reconnect and tracking remain placeholders.
-- Five local raw datasets contain 96,885 training candidate source images (plus two excluded TILDA reference images). The existing `ai/datasets/processed/` directory holds the pre-v3 build (156,761 outputs: 5,025 semantic detector images, 151,734 ZJU anomaly images, 2 classification-only positives) and was intentionally left untouched. For a future v3 rebuild into a fresh output directory, `ai/preprocessing/build_dataset.py` now uses declarative `SOURCE_REGISTRY` (`--extra-sources`), remaps MVTec `carpet`/`grid` subtypes (`thread -> weave_error`, `hole -> hole`, `metal_contamination`/`glue -> foreign_object`, `color -> stain`, with `cut`/`bent`/`broken` excluded from the detector by default via `--mvtec-map` while kept in `source-manifest.jsonl`), excludes `rmshashi` `weak_full_image` labels from `detector_train.txt` and `real_train.txt` (retaining them in `classification_*.jsonl`), and caps per-class counts in `detector_train.txt` via `--max-class-multiple` (default `2.0`). After the MVTec remap, **`pattern_break` has zero real samples**, and the planned Kaggle Fabric Stain Dataset (`priemshpathirana`, CC0) has **not been downloaded yet**, so extra-source loaders were verified only on stand-in fixtures. `ai/preprocessing/audit_sources.py` audits cross-source exact-pixel duplicates and independent source diversity. Raw/generated payloads, weights, inference outputs and recovery archives remain ignored by Git. The supplied v2 checkpoint/report are local; complete Colab run metadata/logs and v1 artifacts are not. Only provisional demo scoring exists; live camera processing does not.
+- Five local raw datasets contain 96,885 training candidate source images (plus two excluded TILDA reference images). The AITEX-tiled real baseline has 156,371 outputs. A disclosed, verified 390-image synthetic train-only extension brings the active total to 156,761: 5,025 semantic detector images, 151,734 unchanged ZJU anomaly images and two classification-only positives. AITEX still has 530 outputs (528 detector tiles/copies plus two untiled classification-only strips). Raw/generated payloads, weights, inference outputs and recovery archives remain ignored by Git. The supplied v2 checkpoint/report are local; complete Colab run metadata/logs and v1 artifacts are not. Only provisional demo scoring exists; live camera processing does not.
 - `ai/preprocessing/synthetic_defects.py` implements seeded crease, edge_damage and foreign_object appearance proxies using original normal training backgrounds, with exact support masks, YOLO boxes and explicit synthetic/background provenance. It can preview, generate, verify and grow configurable quotas without changing existing real data. Native ZJU remains anomaly-only; only explicitly tagged derivatives receive semantic labels from the procedural insertion.
 
 ### Documentation
@@ -84,11 +93,8 @@ The repository now contains a verified loopback-only upload → real YOLO detect
 | 2026-08-30 | Keep separate `backend/venv` and `ai/venv` environments | Backend web/test dependencies and the large AI/CV stack have different lifecycles and must not be mixed |
 | 2026-09-03 | Restore `httpx2==2.12.0` for Starlette 1.6.0 TestClient | The original pin was correct; upstream documentation, installed source, and runtime verification confirm HTTPX2 is the intended adapter. The 2026-09-02 replacement was mistaken; FastAPI-Mail separately requires HTTPX |
 | 2026-09-13 | Authorize local-only demo-v1 grading and one upload/results page, with no auth, roles, navigation or alerts | Explicit user scope proves detection → grade → display without pretending production four-point validation is complete |
-| 2026-09-13 | Preserve separate environments using one bounded AI child process per synchronous request | Avoids mixing heavy dependencies or adding an HTTP service/queue; model reload cost accepted for the short-file demo (superseded 2026-12-01 by persistent warm NDJSON worker below) |
-| 2026-12-01 | Remap MVTec subtypes to physical defect classes and exclude `cut`/`bent`/`broken` from detector by default | Stops conflating threads, holes, glue/metal, and color stains into `pattern_break`; preserves excluded subtypes in `source-manifest.jsonl` while leaving `pattern_break` at zero real samples until printed-pattern data is added |
-| 2026-12-01 | Exclude `rmshashi` `weak_full_image` boxes from `detector_train.txt` and cap class multiples | Whole-image weak boxes corrupt detector localization; `rmshashi` remains in `classification_*.jsonl` while `detector_train.txt` enforces bounded class ratios across independent sources |
-| 2026-12-01 | Replace per-request cold AI subprocess spawn with one lazy persistent warm NDJSON worker under a 15s lock | Reduces Windows `WinError 4551` cold-DLL-import exposure from once per upload to once per worker lifetime while preserving separate `backend/venv` and `ai/venv` without adding dependencies or network services |
-| 2026-12-01 | Adopt Warm Linen & Terracotta light-first workspace with dark-mode toggle and client-side false-positive review on `/` | Improves operator ergonomics, spatial evidence review, and session recall for the local demo while preserving `demo-v1` caveats and existing backend contracts |
+| 2026-09-13 | Preserve separate environments using one bounded AI child process per synchronous request | Avoids mixing heavy dependencies or adding an HTTP service/queue; model reload cost accepted for the short-file demo |
+| 2026-12-02 | Replace class-only dummy points in `backend/` with ASTM D5430-13 4-point sizing/normalization, `standard`/`export_strict` presets, OpenCV Golden Sample weave stats, `X-User-Role` demo RBAC, and `/report/certificate` while keeping `frontend/` untouched and backward-compatible | Delivers industry-cited four-point math, false-positive recalculation, weave baseline checks, and certificate generation without breaking the existing frontend contract |
 
 ## Dependency baselines
 
@@ -118,6 +124,131 @@ precise localization ground truth. The following product decisions remain open:
 5. Choose evaluation hardware and measurable targets.
 6. Finalize data contracts, schemas, state lifecycles, WebSocket envelope, and security/session model.
 7. Review the implemented local upload/results screen; design and usability-test the future role dashboard separately.
+
+## 2026-12-07 — Multi-Image Roll Batch ASTM D5430-13 Aggregation & OpenCV `Preprocessed` Evidence View
+
+- Added `backend/app/services/preprocessing_service.py` (Module 1 OpenCV grayscale conversion, bilateral/Gaussian denoise, CLAHE + unsharp weave contrast enhancement, and subtle `#3A7D63` sage-green active ROI boundary rectangle) and included `preprocessed_image` (`data:image/png;base64,...`) plus `latency_ms` in `POST /api/analyze` and `POST /analyze-roll` (`/api/analyze-roll`).
+- Extended `backend/app/schemas/analysis.py`, `backend/app/schemas/grading.py`, `backend/app/services/grading_engine.py` (`evaluate_roll_inspection`), `backend/app/services/analysis_service.py` (`analyze_roll_uploads`), `backend/app/services/report_service.py`, and `backend/app/api/{analyze,grading}.py` + `app/main.py` to support **Multi-Image Roll Batch Analysis** (`1..24` PNG/JPEG frames per roll):
+  - Enforces ASTM D5430-13 Max 4 Points Per Frame individually on every frame (`frame_points = min(raw_frame_points, 4)`), sums across all frames into `total_roll_penalty_points`, normalizes `points_per_100_sq_yds` over total roll length, computes `clean_yield_percent = (clean_frames_count / total_frames) * 100`, detects cross-frame `±5%` X-track defect alignment, and returns per-frame `RollFrameResult` + `FrameGradeSummary` items.
+  - Updated `/recalculate-grade` and `/report/certificate` to accept multi-frame `frame_dimensions` and return `total_roll_penalty_points`, `clean_frames_count`, `total_frames`, and `frame_summaries`.
+- Updated `frontend/lib/analysis.ts`, `frontend/app/page.tsx`, `frontend/app/globals.css`, and `frontend/tests/analysis.test.mjs`:
+  - Added `multiple` image upload + `+ Add more` and the horizontal **Roll Batch Thumbnail Strip** (`Roll Batch: N Frames Selected` with per-frame previews, terracotta active border, and live color-coded `Frame K · Grade X` badges) plus `Analyze Roll (N Images) →` CTA in `01 Choose a sample`.
+  - Added the `Preprocessed` pill toggle in `02 Detection evidence` (`Boxes`, `Heatmap`, `Preprocessed`, `Original`, `Zoom 1.5x`), shortcut `3` (`1 Boxes · 2 Heatmap · 3 Preprocessed · Z Zoom`), `Edge Latency: X ms · Frame K of N` badge, and per-frame false-positive dismissal updating both frame badges and combined Section 03 roll metrics (`X% Clean Yield (clean/total Frames)`, per-frame penalty breakdown, and cross-frame spatial map).
+- Verification: `ruff format --check backend`, `ruff check` (`All checks passed!`), `pip check`, `pytest` (`35 passed, 3 skipped`), `node --experimental-strip-types --test frontend/tests/analysis.test.mjs` (`6 passed`), `npm --prefix frontend run lint`, and `npm --prefix frontend run build` all passed cleanly.
+
+## 2026-12-02 — Frontend connected to ASTM D5430-13, Golden Sample, RBAC, and Roll Quality Certificate APIs
+
+- Updated `frontend/lib/analysis.ts`, `frontend/tests/analysis.test.mjs`, `frontend/app/layout.tsx`, `frontend/app/globals.css`, `frontend/app/page.tsx`, and `frontend/package.json` (`next build --webpack` for WASM SWC compatibility) to connect all 7 backend capabilities into the Warm Linen & Terracotta single-page 3-section workspace without adding extra routes or npm packages:
+  1. Header `Role: Operator | Manager` switch persisted in `localStorage` via hydration-safe `useSyncExternalStore`, sending `X-User-Role` on every API request and locking Manager-only buttons with `"Manager role required"` tooltips in Operator mode.
+  2. Top-right dusty-rose coral toast (`#FCEAE6` / `#C04A3A`) for `Grade C` and/or `Repeated Track Alignment Warning`, wired to `POST /alerts/acknowledge` for Managers.
+  3. `Set as Golden Baseline` (`POST /baseline/golden`) + sage `"Golden Baseline Active ✓"` indicator and `Grading Preset: Standard | Export Strict` selector inside `01 Choose a sample`.
+  4. Warm honey-amber `Needs Review` detection pills (`needs_review: true` for 25%–45% confidence) and live false-positive `×` dismissal / `Undo` synchronized with `POST /recalculate-grade`.
+  5. Updated `03 Inspection summary` cards: `ASTM 4-POINT GRADE` (`pts / 100 sq. yds · % Yield`), `PENALTY POINTS` (`(Max 4/frame)` + Golden Baseline similarity match/deviation badge), `SPATIAL DEFECT MAP` (vertical alignment guide line + `"⚠ Track Alignment"` amber pill), and dynamic `GRADE BANDS` (`A (0-20) B (21-40) C (40+)` vs. `A (0-12) B (13-28) C (28+)`).
+  6. `Export Certificate` button calling `POST /report/certificate` to download the official `RollQualityCertificate` JSON payload.
+- Verification: `node --experimental-strip-types --test frontend/tests/analysis.test.mjs` (`5 passed`), `npm --prefix frontend run lint` (0 warnings/errors), `tsc --noEmit` (0 errors), and `npm --prefix frontend run build` passed.
+
+## 2026-12-02 — ASTM D5430-13 backend grading, Golden Sample, RBAC and certificate engine
+
+- Scoped strictly to `backend/` (plus living documentation under `docs/`); zero files in `frontend/`, `ai/`, or `edge/` were modified.
+- Added exact project-verified pins `numpy==2.5.2` and `opencv-python-headless==5.0.0.93` (matching `ai/requirements.txt`) to `backend/requirements.txt` for in-process Golden Sample texture analysis and image dimension inspection; verified metadata via `pip show` and dependency graph consistency via `pip check`.
+- Replaced class-only dummy scoring in `backend/app/services/grading_engine.py` with the **ASTM D5430-13 4-Point Digital Grading & Quality Analytics Engine**:
+  - Physical conversion via configurable `pixels_per_inch` (default `25.4`) and `fabric_width_inches` (default `60.0`).
+  - Size-based defect points from `max(width_in, height_in)`: `<=3.0 in` = 1 pt, `>3.0–6.0 in` = 2 pts, `>6.0–9.0 in` = 3 pts, `>9.0 in` = 4 pts; **Hole rule**: `<=1.0 in` = 2 pts, `>1.0 in` = 4 pts (with `1e-9` float tolerance at exact inch boundaries).
+  - **Max 4 Points Per Frame / Linear Yard cap** (`capped_penalty_points`) plus **100 sq. yds normalization**: `(capped_penalty_points * 3600) / (inspected_length_inches * fabric_width_inches)`.
+  - **Buyer strictness presets**: `standard` (`0–20` A, `21–40` B, `>40` C) and `export_strict` (`0–12` A, `13–28` B, `>28` C), plus `POST /recalculate-grade` (`/api/recalculate-grade`) for false-positive dismissal/restoration.
+  - **Confidence-weighted review flag** (`needs_review: true` for `< 0.45`), **Clean Yield %** (image 100%/0%; video clean-frame ratio), and **Recurring X-Track Alignment Warning** (`±5%` normalized X tolerance across `>=2` active defects).
+- Implemented `backend/app/services/baseline_service.py` + `GET/POST /baseline/golden` (`/api/baseline/golden`) using OpenCV 32-bin normalized grayscale histogram, Laplacian variance, and Canny edge density on canonical `256×256` frames, computing `baseline_similarity_score` (`0–100%`) and `weave_deviation_flag` during `/api/analyze`.
+- Implemented `backend/app/core/security.py` (`X-User-Role: operator` default or `manager`, returning `403 Forbidden` on unauthorized manager actions: Golden Sample registration, Grade-C escalation acknowledgement at `POST /alerts/acknowledge`, threshold overrides at `POST/PUT /grading/thresholds`, and manager-signed certificates) and `backend/app/services/report_service.py` (`POST /report/certificate` compiling structured Roll Quality Certificates).
+- Preserved backward compatibility with untouched `frontend/lib/analysis.ts` (`policy: "demo-v1"` and `provisional: true` retained alongside `grading_standard: "ASTM D5430-13"` and enriched fields).
+- Honest cautions: `X-User-Role` is a header-based demo RBAC guard rather than cryptographic JWT authentication; Golden Sample and threshold overrides are JSON-file/in-memory rather than PostgreSQL/MongoDB; default `25.4 px/in` scale requires physical camera calibration before commercial roll certification.
+- Verification: `ruff check` (`All checks passed!`), Black-compatible `ruff format --check`, `pip check` (`No broken requirements found`), and `pytest` (`32 passed, 3 skipped`) all passed cleanly. (Note: on this Windows 11 Python 3.13 host, Windows Application Control blocks Black's compiled mypyc `handle_ipynb_magics` `.pyd` extension, so Black-compatible `ruff format` was used locally while CI on Ubuntu runs `black --check .`.)
+
+## 2026-09-13 — Verified end-to-end local demo
+
+### Built and decisions
+
+- Added `backend/app/schemas/analysis.py`, `app/services/analysis_service.py`,
+  `app/api/analyze.py`; implemented `grading_engine.py` and registered the router
+  plus CORS in `app/main.py`. Health payload remains unchanged.
+- `grade_roll` validates detector-shaped class/confidence/xyxy observations,
+  returns total_points, grade, defect_count, per-class count/points, policy and
+  provisional flag. **Placeholder demo-v1** points: weave_error/crease=1;
+  stain/foreign_object/pattern_break=2; unmapped reserved buckets=3;
+  hole/edge_damage=4. Raw total **A 0–4, B 5–9, C 10–19, D ≥20**.
+  Confidence is not severity, boxes are not physical measurements and video
+  observations are not deduplicated. This does not implement a textile standard.
+- API accepts multipart `file` at `POST /api/analyze`. Response includes scored
+  `detections` (class_id/name, confidence, original-pixel xyxy, frame/time where
+  applicable), total/grade/count/class breakdown, analysis_id/media_type,
+  annotated_url, model_sha256, frames_processed, counting_basis, policy and warnings.
+  `GET /api/results/{id}/annotated.png|annotated.webm` serves only completed output,
+  not raw uploads/logs/weights. See `Demo.md` for complete error/limit contract.
+- Added private `ai/inference/analyze_upload.py`; calls the existing image/video
+  functions using the AI venv. Extended video output with VP8/WebM and runtime
+  frame/pixel limits; retained existing CLI codecs and no-overwrite checks.
+- Limits: 25 MiB; image 16 MP; video 30 seconds/300 frames/1080p pixel budget;
+  5,000 video observations; one analysis per backend process; worker timeout
+  120 seconds, browser timeout 150 seconds. No queue/auth/database introduced.
+  Failed and successful local artifacts are retained under ignored `artifacts/demo`;
+  retention automation and production ingress protections remain absent.
+- Replaced only the root page with upload, actual annotation, evidence table,
+  class counts, grade and honest busy/empty/error states. Existing scaffold routes
+  remain untouched and unlinked; no multi-page navigation was added.
+  Browser fetch uses `NEXT_PUBLIC_API_URL`; optional frontend env template added.
+- Updated all six living docs, README/model card and env comments; added `Demo.md`
+  as the exact two-terminal runbook. No dependency install/version change, training,
+  dataset mutation, commit, push or protected-branch/settings change.
+
+### Verification and fixes
+
+- Real checkpoint tests and browser requests used the unchanged v2 SHA-256
+  `d13aa10c5d724a8e5b431855ff241b4bd3dbf4ce17fb1f26cdb95e1939b8e376`.
+- Real TILDA validation image `tilda_400_3bbae27482699754e661.jpg`: one stain,
+  confidence ~0.91234, 2 provisional points/A; the browser displayed the matching
+  box/label, confidence table and grade via actual FastAPI fetch/CORS.
+- Real-image validation slideshow: 28 frames, 640×640, 4 FPS; 26 observations,
+  52 points/D. Browser decoded and played the generated 7-second WebM to the end
+  without a media error; inspected hole and pattern_break boxes/labels. This is
+  a smoke test on repeated real validation images, not factory footage, a fresh
+  held-out accuracy evaluation, or an independent physical-roll grade.
+- Browser corrupt `.jpg` upload returned a readable rejection and re-enabled
+  controls; no local path/traceback was exposed. Added a real-worker rejection test.
+- Fixed initial pytest temp-directory permission errors by choosing a unique
+  workspace `--basetemp`, not by weakening tests. Fixed Next lint's internal-link
+  requirement. Next dev generated two new nested agent-rule files; removed only
+  those tool-generated files and set `agentRules: false`, preserving root AGENTS.
+- Frontend lint, TypeScript/production build and two parser tests passed locally
+  under Node 24.18.0. Repository/CI baseline remains Node 22; no claim of a new
+  hosted CI run. Existing five inference boundary/IO regression tests passed.
+- Final backend suite: **24 passed** with `FABRIX_REAL_TESTS=1` (real image,
+  real video and corrupt-image rejection included). Default CI mode has 21 fast
+  tests and three explicit integration skips because weights/data/AI venv are
+  ignored. Ruff and Black passed (32 backend files); both environments' `pip check`
+  passed. Shared worker/video files passed Ruff; five inference regression tests
+  and two frontend parser tests passed. Final frontend lint/build passed.
+- Black's default multiprocessing invocation stalled locally; cancelled that
+  invocation and reran successfully with `BLACK_NUM_WORKERS=1` and workspace
+  cache. Runbook records these settings. A proposed Node default-module CLI flag
+  was unsupported by this installed runtime; removed it from the runbook and
+  reran the parser tests successfully. The original module-type inference notice
+  is non-failing and documented, not hidden or solved by changing package semantics.
+- `git diff --check` passed; only normal Windows LF/CRLF conversion notices were
+  emitted. Model SHA-256 is unchanged. Work remains uncommitted on
+  `features/zarwan`; no CI/branch protection settings were changed or hosted run
+  claimed. Two tool-generated nested instruction files were the only removed
+  files; they were not pre-existing user data and Next can regenerate them if
+  automatic rule generation is re-enabled.
+
+### Remaining scope
+
+Review this uncommitted feature-branch diff and rehearse the local demo. Scoring
+still needs named-standard/buyer validation, physical measurement and temporal
+deduplication before real roll claims. Authentication/RBAC, live ROI/camera,
+persistence, fused AI/heatmaps, alerts/reports and hardened deployment remain
+pending. V2 rare-class/provenance limitations are unchanged. GitHub required-check
+ruleset configuration remains manual and was not inspected or modified here.
+
+Do not start unrelated feature implementation merely because placeholder modules exist.
 
 ## Initial dataset preparation (2026-09-05, pre-tiling baseline)
 
@@ -215,136 +346,6 @@ the other four sources' processing is unchanged.
 - **Known weakness:** edge AP50 0.495 and recall 0.5, based on only two val tiles from one source strip; both miss at the prototype inference threshold. Small sample size limits confidence, not proof of a sole causal explanation. Crease scarcity, correlated tiles, synthetic/domain bias and weak annotations remain. See model README for exact metric table, provenance, reproducible commands and limitations.
 - Five new deterministic inference/IO tests pass, including missing checkpoint, taxonomy rejection, malformed/nonfinite inputs/predictions, overlay copy behavior, video timing/frame accounting and no-overwrite. Actual checkpoint verification is separate from mocked fixtures. AI pip check passes; no dependencies changed. Generated evidence is in ignored `artifacts/inference_v2/` (comparison.jpg, annotated.mp4, verification.json and decoded frames). No retraining, commit, push or branch/ruleset change.
 - Final Ruff and Black checks pass for `ai/inference` and `edge` (seven Python files); `git diff --check` passes with only Windows line-ending notices. A direct image CLI run from outside the repo root loads the same checkpoint and detects the real TILDA stain at confidence 0.9123408198356628 (`artifacts/inference_v2/cli_real.png`); the direct video CLI import/argument path also works. An earlier CLI-only check used an already annotated image and is excluded from all real-sample counts/evaluation. Weights and supplied metrics JSON retain their hashes; metrics JSON SHA-256 is `a17919be8e186dc316ca4ff9f26fd1e8186a14c033bdb372c5f0c64a1946ed9e`. Existing backend/frontend CI, full preprocessing verification and GPU training were not rerun because their code/data were unchanged. Model card, Memory, Phases, Architecture, PRD, dataset/root READMEs and the example YOLO path reflect the prototype state; Rules and website Design remain applicable unchanged.
-
-## 2026-09-13 — Verified end-to-end local demo
-
-### Built and decisions
-
-- Added `backend/app/schemas/analysis.py`, `app/services/analysis_service.py`,
-  `app/api/analyze.py`; implemented `grading_engine.py` and registered the router
-  plus CORS in `app/main.py`. Health payload remains unchanged.
-- `grade_roll` validates detector-shaped class/confidence/xyxy observations,
-  returns total_points, grade, defect_count, per-class count/points, policy and
-  provisional flag. **Placeholder demo-v1** points: weave_error/crease=1;
-  stain/foreign_object/pattern_break=2; unmapped reserved buckets=3;
-  hole/edge_damage=4. Raw total **A 0–4, B 5–9, C 10–19, D ≥20**.
-  Confidence is not severity, boxes are not physical measurements and video
-  observations are not deduplicated. This does not implement a textile standard.
-- API accepts multipart `file` at `POST /api/analyze`. Response includes scored
-  `detections` (class_id/name, confidence, original-pixel xyxy, frame/time where
-  applicable), total/grade/count/class breakdown, analysis_id/media_type,
-  annotated_url, model_sha256, frames_processed, counting_basis, policy and warnings.
-  `GET /api/results/{id}/annotated.png|annotated.webm` serves only completed output,
-  not raw uploads/logs/weights. See `Demo.md` for complete error/limit contract.
-- Added private `ai/inference/analyze_upload.py`; calls the existing image/video
-  functions using the AI venv. Extended video output with VP8/WebM and runtime
-  frame/pixel limits; retained existing CLI codecs and no-overwrite checks.
-- Limits: 25 MiB; image 16 MP; video 30 seconds/300 frames/1080p pixel budget;
-  5,000 video observations; one analysis per backend process; worker timeout
-  120 seconds, browser timeout 150 seconds. No queue/auth/database introduced.
-  Failed and successful local artifacts are retained under ignored `artifacts/demo`;
-  retention automation and production ingress protections remain absent.
-- Replaced only the root page with upload, actual annotation, evidence table,
-  class counts, grade and honest busy/empty/error states. Existing scaffold routes
-  remain untouched and unlinked; no multi-page navigation was added.
-  Browser fetch uses `NEXT_PUBLIC_API_URL`; optional frontend env template added.
-- Updated all six living docs, README/model card and env comments; added `Demo.md`
-  as the exact two-terminal runbook. No dependency install/version change, training,
-  dataset mutation, commit, push or protected-branch/settings change.
-
-### Verification and fixes
-
-- Real checkpoint tests and browser requests used the unchanged v2 SHA-256
-  `d13aa10c5d724a8e5b431855ff241b4bd3dbf4ce17fb1f26cdb95e1939b8e376`.
-- Real TILDA validation image `tilda_400_3bbae27482699754e661.jpg`: one stain,
-  confidence ~0.91234, 2 provisional points/A; the browser displayed the matching
-  box/label, confidence table and grade via actual FastAPI fetch/CORS.
-- Real-image validation slideshow: 28 frames, 640×640, 4 FPS; 26 observations,
-  52 points/D. Browser decoded and played the generated 7-second WebM to the end
-  without a media error; inspected hole and pattern_break boxes/labels. This is
-  a smoke test on repeated real validation images, not factory footage, a fresh
-  held-out accuracy evaluation, or an independent physical-roll grade.
-- Browser corrupt `.jpg` upload returned a readable rejection and re-enabled
-  controls; no local path/traceback was exposed. Added a real-worker rejection test.
-- Fixed initial pytest temp-directory permission errors by choosing a unique
-  workspace `--basetemp`, not by weakening tests. Fixed Next lint's internal-link
-  requirement. Next dev generated two new nested agent-rule files; removed only
-  those tool-generated files and set `agentRules: false`, preserving root AGENTS.
-- Frontend lint, TypeScript/production build and two parser tests passed locally
-  under Node 24.18.0. Repository/CI baseline remains Node 22; no claim of a new
-  hosted CI run. Existing five inference boundary/IO regression tests passed.
-- Final backend suite: **24 passed** with `FABRIX_REAL_TESTS=1` (real image,
-  real video and corrupt-image rejection included). Default CI mode has 21 fast
-  tests and three explicit integration skips because weights/data/AI venv are
-  ignored. Ruff and Black passed (32 backend files); both environments' `pip check`
-  passed. Shared worker/video files passed Ruff; five inference regression tests
-  and two frontend parser tests passed. Final frontend lint/build passed.
-- Black's default multiprocessing invocation stalled locally; cancelled that
-  invocation and reran successfully with `BLACK_NUM_WORKERS=1` and workspace
-  cache. Runbook records these settings. A proposed Node default-module CLI flag
-  was unsupported by this installed runtime; removed it from the runbook and
-  reran the parser tests successfully. The original module-type inference notice
-  is non-failing and documented, not hidden or solved by changing package semantics.
-- `git diff --check` passed; only normal Windows LF/CRLF conversion notices were
-  emitted. Model SHA-256 is unchanged. Work remains uncommitted on
-  `features/zarwan`; no CI/branch protection settings were changed or hosted run
-  claimed. Two tool-generated nested instruction files were the only removed
-  files; they were not pre-existing user data and Next can regenerate them if
-  automatic rule generation is re-enabled.
-
-### Remaining scope
-
-Review this uncommitted feature-branch diff and rehearse the local demo. Scoring
-still needs named-standard/buyer validation, physical measurement and temporal
-deduplication before real roll claims. Authentication/RBAC, live ROI/camera,
-persistence, fused AI/heatmaps, alerts/reports and hardened deployment remain
-pending. V2 rare-class/provenance limitations are unchanged. GitHub required-check
-ruleset configuration remains manual and was not inspected or modified here.
-
-Do not start unrelated feature implementation merely because placeholder modules exist.
-
-## 2026-12-01 — v3 evaluation, dataset pipeline, Colab v3 notebook, and upload reliability (Tasks 1–7)
-
-### Built and decisions
-
-- **Offline confusion matrix & per-source evaluator (`864ca43`):** Added `ai/evaluation/__init__.py`, `ai/evaluation/confusion_matrix.py`, and `ai/evaluation/test_confusion_matrix.py`. Runs `FabricDetector` on `val` (and `test` only when `--include-test` is passed; `train` is rejected) without writing `.cache` files into the dataset directory. Emits `<split>_metrics.json` and `<split>_confusion_matrix.png` under ignored `artifacts/`, reporting a `(K+1)×(K+1)` confusion matrix, operating-point precision/recall/F1, Ultralytics-compatible 101-point `AP50`/`AP50-95`, and the same metrics broken down by `source` from `manifest.jsonl`.
-- **MVTec taxonomy fix (`50ac6ab`):** Added documented `MVTEC_TAXONOMY`, `MVTEC_CONFIGURABLE_SUBTYPES`, `resolve_mvtec_taxonomy()`, and `--mvtec-map SUBTYPE=CLASS|exclude` in `ai/preprocessing/build_dataset.py`. Maps `carpet`/`grid`: `good -> normal`, `thread -> weave_error`, `hole -> hole`, `metal_contamination -> foreign_object`, `glue -> foreign_object`, and `color -> stain`. Configurable subtypes `cut`, `bent`, and `broken` default to `None` (`detector_excluded: True`), preserving their raw records and `raw_label` (e.g. `carpet/cut`, `grid/bent`) in `source-manifest.jsonl` while excluding them from detector outputs. **As a direct result of this remap, `pattern_break` now has zero real samples** until a printed-pattern defect source is added.
-- **Config-driven source registry (`3250b9d`):** Added `SOURCE_REGISTRY`, `SOURCE_ADAPTERS` (`folder_classes`, `yolo_boxes` with optional masks, `aitex_masks`, `zju_xml`, `mvtec_subtypes`), `resolve_source_registry()`, and `--extra-sources` JSON CLI support in `ai/preprocessing/build_dataset.py`. Inspected `ai/datasets/raw/`: only the existing five dataset directories are present locally. **The Kaggle Fabric Stain Dataset (`priemshpathirana`, CC0) has not been downloaded yet**, so its on-disk folder structure was not guessed and the new `folder_classes` / maskless `yolo_boxes` loaders were tested only against stand-in fixtures.
-- **Cross-source duplicate & diversity audit (`27950e5`):** Added `ai/preprocessing/audit_sources.py` and `ai/preprocessing/test_audit_sources.py`. Audits `source-manifest.jsonl` for per-source and per-class counts, global exact `pixel_sha256` duplicates across all sources (collapsing cross-source copied hashes so copied images cannot masquerade as independent sources), zero-source and single-source classes, and raises `SourceDiversityError` (exit code `2`) when any audited class has fewer than `--min-sources` (default `2`) independent sources.
-- **Weak-box detector exclusion & class-balance caps (`73d011c`):** Updated `ai/preprocessing/build_dataset.py`, `ai/preprocessing/synthetic_defects.py`, `ai/preprocessing/verify_ultralytics.py`, and `ai/preprocessing/test_build_dataset.py`. Defined `PRIORITY_CLASSES = ("hole", "stain", "weave_error", "pattern_break")`, `SECONDARY_CLASSES = ("foreign_object", "crease", "edge_damage")`, and `--max-class-multiple` (default `2.0`). `rmshashi` `weak_full_image` rows and `classification_only` rows are excluded from `detector_train.txt` and `real_train.txt` while remaining in `classification_{train,val,test}.jsonl`. `data.yaml["train"]` now points to `"detector_train.txt"`, capping each class to `ceil(min_populated_priority * max_class_multiple)` (anchoring to populated priority classes when `pattern_break` is empty and recording `detector-train-balance.json`), preferring unaugmented real originals first and interleaving round-robin across sources. `synthetic_defects.py` preserves weak-label exclusion and recomputes `detector_train.txt` / `detector-train-balance.json`; `verify_ultralytics.py` validates `detector_train.txt` and asserts zero `weak_full_image` rows are loaded by YOLO.
-- **Colab YOLOv8n v3 candidate notebook (`d34f199`):** Updated `ai/training/colab_train_yolo.ipynb` and `ai/training/test_colab_notebook.py` to a **v3 candidate** (`baseline_v3_...` run names, `notebook_dataset_as_of: "2026-12-01"`, updated overview and limitations markdown). Cell 5 (`inspect_dataset`) now supports `train: detector_train.txt` alongside legacy `train: images/train`, writes a resolved `detector_train_colab.txt` runtime list without mutating extracted files, and rejects any `weak_full_image` or `classification_only` leakage inside `detector_train.txt`. Cell 6 and Cell 8 ensure `run_metadata.json`, `results.csv`, `args.yaml`, and `pip-freeze.txt` are persisted directly under `RUN_DIR` on Google Drive, recorded in `RUN_METADATA["drive_artifacts"]`, and printed with exact Drive paths at the end of Cell 8. AMP (`amp=True`) and optimizer (`AdamW`, `lr0=0.001`, `cos_lr=True`, etc.) settings remain deliberately unchanged.
-
-### Verification and unverified boundaries
-
-- **Checks run and passed:**
-  - `.\ai\venv\Scripts\python.exe -m unittest ai.evaluation.test_confusion_matrix -v` (`1` test passed).
-  - `.\ai\venv\Scripts\python.exe -m unittest discover -s ai/preprocessing -p "test_*.py" -v` (`27` tests passed across `test_build_dataset.py`, `test_audit_sources.py`, `test_edge_revision.py`, and `test_synthetic_defects.py`).
-  - `.\ai\venv\Scripts\python.exe -m unittest ai.training.test_colab_notebook -v` (`7` tests passed, including `detector_train.txt` weak-box guard and Drive artifact verification/path printing).
-  - `.\backend\venv\Scripts\python.exe -m ruff check ai/evaluation ai/preprocessing ai/training` and `black --check` (`BLACK_NUM_WORKERS=1`, workspace cache, plus explicit `black.format_str` verification across all 7 notebook Python code cells) passed with zero warnings.
-- **Explicitly NOT verified (do not claim accuracy or dataset-rebuild completion):**
-  - Existing `ai/datasets/raw/`, `ai/datasets/processed/`, and `ai/models/best.pt` were not modified. No v3 dataset directory has been built yet against the full 96,885-image raw corpus.
-  - Attempting to run `ai/evaluation/confusion_matrix.py` against the legacy `ai/datasets/processed/` `val` split (`210` images) read `179` images and hit Windows `PermissionError` (`Errno 13`) on `31` legacy AITEX validation tiles (`aitex_*_tile*.jpg`) created under an earlier user SID; because mutating `processed/` or bypassing OS ACLs is prohibited, full legacy `val` confusion-matrix generation remains pending a clean rebuild into a fresh output directory (e.g. `ai/datasets/processed_v3`).
-  - `pattern_break` currently has **zero real samples** after the MVTec remap.
-  - The **Kaggle Fabric Stain Dataset (`priemshpathirana`, CC0)** has **not been downloaded yet**, so its loader has only been tested against stand-in fixtures.
-  - No model training or GPU run was executed, and **no accuracy improvement is claimed**.
-- **Repeated-upload reliability & persistent warm AI worker (Task 7 — `9f1baa1`, `32dd45e`, `899413b`):**
-  - **Root cause confirmed from `artifacts/demo/*/error.log`:** Spawning a cold `ai/venv/Scripts/python.exe` per upload triggered intermittent Windows Application Control blocks (`WinError 4551: An Application Control policy has blocked this file`) on native DLL/`.pyd` loads (`torch_python.dll`, `cv2`, `numpy` C-extensions, and cascading `torch._dynamo.utils` `NP_SUPPORTED_MODULES` `ImportError`). **`WinError 4551` is an OS-level Windows Application Control policy block; keeping a warm worker with startup retries reduces cold-import exposure (loading DLLs once per worker start instead of once per upload) rather than removing the OS-level policy itself.**
-  - **AI inference (`ai/inference/run_detection.py`, `edge/stream_handler.py`, `ai/inference/analyze_upload.py`):** Clamps float32 bounding-box overshoots up to `1e-3` px to `[0.0, width]` / `[0.0, height]` while rejecting larger violations or degenerate boxes; introduces `InputValidationError` so only user-media problems return `422` while internal prediction/runtime errors return `500` with `request_id` logged server-side; adds `--worker` persistent NDJSON mode over `stdin`/`stdout` with eager startup warmup (including lazy `torchvision` NMS imports).
-  - **Backend (`backend/app/services/analysis_service.py`, `backend/app/main.py`):** Lazily starts one persistent warm AI worker serialized under `LOCK` with a **15-second bounded wait** (`409` `"Analysis already in progress; wait and try again"` on timeout), **3 startup attempts** with short backoff distinguishing `"AI worker failed to start after 3 attempts (possible WinError 4551 / Application Control block); request_id=..."` (`503`) from internal inference errors (`500` with `request_id`), automatic worker restart on mid-job or idle death, per-job `120s` timeout killing/resetting hung workers (`504`), clean shutdown via FastAPI `lifespan` + `atexit`, and startup cleanup of `artifacts/demo/<uuid>` folders older than 24 hours.
-  - **Frontend (`frontend/app/page.tsx`, `frontend/lib/analysis.ts`):** Resets `<input type="file">` value after selection so identical files can be re-picked repeatedly, synchronously disables/guards duplicate Analyze submissions while in flight, and safely parses text before JSON so plain-text/empty error responses never throw `SyntaxError`.
-  - **Task 7 verification passed:** `ai.inference.test_detection` (`7` passed, including `1e-3` clamp boundaries and worker error separation); backend Ruff + Black (32 files) + fast CI `pytest` (`25 passed, 4 skipped`) + `FABRIX_REAL_TESTS=1` `pytest` (`29 passed`, including **20 sequential + 5 concurrent uploads of the same image** against both the fake worker and the real `ai/venv` YOLOv8n `best.pt` warm worker with zero `500`s, plus worker crash-restart, startup-retry, timeout-kill, and 24h cleanup tests); frontend Node tests, `npm run lint`, and `npm run build`.
-
-## 2026-12-01 — Warm Linen & Terracotta inspection workspace update
-
-- Fast-forwarded `features/kaynat` from `c5ca518` to `dev` (`cc49def`) to incorporate the verified end-to-end local demo before modifying the frontend. Backend endpoints (`GET /health`, `POST /api/analyze`, `GET /api/results/{id}/annotated.png|annotated.webm`), schemas and AI worker code remain completely unchanged. No npm or Python dependencies were added.
-- Replaced the dark navy/cyan demo styling in `frontend/app/globals.css`, `frontend/app/layout.tsx`, and `frontend/app/page.tsx` with the requested Warm Linen & Terracotta light-first palette (`#FAF8F5` canvas, `#FFFFFF` `rounded-2xl` cards, `#E8E2D9` borders, `#F4F0EA` sub-surfaces with `#D5CCC0` dashed dropzone border, `#D97757` / `#C56546` terracotta CTA, `#2D2A26` primary text, `#78736A` muted text, and sage `#E6F3ED`/`#3A7D63`, amber `#FDF2DC`/`#A66E14`, coral `#FCEAE6`/`#C04A3A` badges) plus a header Sun/Moon switch toggling `[data-theme="dark"]` (`#16181D` canvas, `#1E2128` cards, `#2C303A` borders, `#252932` sub-surfaces, `#F4F1EA` text, `#9BA3B4` muted text).
-- Preserved the exact single-page 3-section structure (`01 Choose a sample`, `02 Detection evidence`, `03 Inspection summary`) with no extra routes, modals, fabric-type swatches, confidence sliders or split-screen views.
-- Added live `GET /health` polling (`Backend Connected` / `Backend Offline`), compact dismissible `Local Demo Mode · Illustrative 4-point grading` pill banner, and a floating top-right Grade C/D escalation toast (`Grade C Threshold Crossed · Manager Alert Triggered`) with `Acknowledge` and `×` actions.
-- Added instant client-side image/video thumbnail and `width×height` dropzone preview with a `Change` action, plus a 3-step live progress checklist (`1. Preprocessing frame`, `2. YOLOv8n detection`, `3. 4-point grade`).
-- Added `Boxes`, `Heatmap`, `Original`, and `Zoom 1.5x` evidence controls, a measured per-frame Edge Latency badge (`Edge Latency: X ms · ~Y FPS` calculated from real request duration and `frames_processed`), and interactive dismissible defect pills with one-click `Undo` that recalculate `demo-v1` penalty points, grade, escalation state, and spatial coordinates live without mutating the original AI response.
-- Updated `03 Inspection summary` with `Approve Grade` (`Verified by Operator ✓`), `Export Summary` (downloads an auditable JSON summary containing active defects, dismissed false positives, original AI baseline, model SHA-256 and UTC timestamp), and the four requested metric cards (`DEMO GRADE`, `PENALTY POINTS`, `SPATIAL DEFECT MAP`, `ILLUSTRATIVE GRADE BANDS`), plus a collapsible provenance/cautions drawer, bottom `Recent Session Checks` restoration strip, and keyboard shortcuts (`1`, `2`, `3`, `Z`).
-- Honest scope cautions: `Heatmap` mode renders a client-side spatial density overlay from active YOLOv8n bounding boxes rather than a trained CNN/autoencoder activation heatmap; `Approve Grade`, `Export Summary`, and the Grade C/D toast are local client-side demo workflows with no authentication, database persistence, or external Twilio/SMTP delivery.
-- Verification: `node --experimental-strip-types --test frontend/tests/analysis.test.mjs` (`6 passed`), `npm --prefix frontend run lint` (zero warnings/errors), strict TypeScript `tsc --noEmit` (zero errors), and Next.js production build passed.
 
 ## Known issues and cautions
 

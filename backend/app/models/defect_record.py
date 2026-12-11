@@ -1,1 +1,5 @@
-# Purpose: reserve the structured defect-event model for a later persistence task.
+"""Re-export MachineReportORM for module structure compatibility."""
+
+from app.db.models import MachineReportORM
+
+__all__ = ["MachineReportORM"]

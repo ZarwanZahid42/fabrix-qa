@@ -72,3 +72,9 @@ docker/mongo/data/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Local SQLite database
+fabrix_qa.db
+fabrix_qa.db-*
+*.db-*
+backend/data/
