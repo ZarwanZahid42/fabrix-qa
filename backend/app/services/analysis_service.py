@@ -1,15 +1,21 @@
-"""Bounded synchronous subprocess bridge with ASTM D5430-13 single & roll-batch grading."""
+"""Bounded persistent warm AI worker bridge with ASTM D5430-13 single & roll-batch grading."""
 
 from __future__ import annotations
 
+import atexit
 import json
+import logging
 import os
+import queue
+import re
+import shutil
 import subprocess
 import threading
 import time
 import uuid
+from collections import deque
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TextIO
 
 from fastapi import HTTPException, UploadFile
 
@@ -28,13 +34,134 @@ from app.services import (
 )
 from app.services.grading_engine import evaluate_inspection, evaluate_roll_inspection
 
+logger = logging.getLogger(__name__)
+
 ROOT = Path(__file__).resolve().parents[3]
 ARTIFACTS = ROOT / "artifacts/demo"
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_ROLL_FRAMES = 24
 LOCK = threading.Lock()
+LOCK_TIMEOUT_SECONDS = 15.0
+STARTUP_MAX_ATTEMPTS = 3
+STARTUP_BACKOFF_SECONDS: tuple[float, ...] = (0.25, 0.5)
+WORKER_STARTUP_TIMEOUT_SECONDS = 60.0
+WORKER_JOB_TIMEOUT_SECONDS = 120.0
+ARTIFACT_MAX_AGE_SECONDS = 24 * 3600
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg"}
 VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".webm"}
+UUID_HEX_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+class _WorkerDiedError(RuntimeError):
+    """Raised when the persistent AI worker exits or closes stdout unexpectedly."""
+
+
+class _PersistentWorker:
+    """Manage one child process speaking newline-delimited JSON over stdin/stdout."""
+
+    def __init__(self, command: list[str]) -> None:
+        self.process = subprocess.Popen(
+            command,
+            cwd=ROOT,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        self.stdout_queue: queue.Queue[str | None] = queue.Queue()
+        self._stderr_lines: deque[str] = deque(maxlen=200)
+        self._stderr_lock = threading.Lock()
+        self.ready_info: dict = {}
+        assert self.process.stdout is not None and self.process.stderr is not None
+        threading.Thread(
+            target=self._pump_stdout,
+            args=(self.process.stdout,),
+            daemon=True,
+        ).start()
+        threading.Thread(
+            target=self._pump_stderr,
+            args=(self.process.stderr,),
+            daemon=True,
+        ).start()
+
+    def _pump_stdout(self, stream: TextIO) -> None:
+        try:
+            for line in iter(stream.readline, ""):
+                self.stdout_queue.put(line)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.stdout_queue.put(None)
+
+    def _pump_stderr(self, stream: TextIO) -> None:
+        try:
+            for line in iter(stream.readline, ""):
+                with self._stderr_lock:
+                    self._stderr_lines.append(line)
+        except (OSError, ValueError):
+            pass
+
+    def is_alive(self) -> bool:
+        return self.process.poll() is None
+
+    def stderr_tail(self) -> str:
+        with self._stderr_lock:
+            return "".join(self._stderr_lines).strip()
+
+    def readline(self, timeout: float) -> str:
+        item = self.stdout_queue.get(timeout=timeout)
+        if item is None:
+            time.sleep(0.02)
+            raise _WorkerDiedError(
+                f"returncode={self.process.poll()} stderr={self.stderr_tail()}"
+            )
+        return item
+
+    def send(self, payload: dict) -> None:
+        if self.process.stdin is None or not self.is_alive():
+            raise _WorkerDiedError(
+                f"worker not running (returncode={self.process.poll()})"
+            )
+        try:
+            self.process.stdin.write(json.dumps(payload) + "\n")
+            self.process.stdin.flush()
+        except (BrokenPipeError, OSError, ValueError) as exc:
+            raise _WorkerDiedError(str(exc)) from exc
+
+    def close(self, *, graceful: bool = True) -> None:
+        if self.process.poll() is None:
+            if graceful and self.process.stdin is not None:
+                try:
+                    self.process.stdin.write(json.dumps({"command": "shutdown"}) + "\n")
+                    self.process.stdin.flush()
+                    self.process.stdin.close()
+                    self.process.wait(timeout=2.0)
+                except (
+                    BrokenPipeError,
+                    OSError,
+                    ValueError,
+                    subprocess.TimeoutExpired,
+                ):
+                    pass
+            if self.process.poll() is None:
+                try:
+                    self.process.kill()
+                    self.process.wait(timeout=2.0)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+        for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except (OSError, ValueError):
+                    pass
+
+
+_WORKER: _PersistentWorker | None = None
 
 
 def ai_python() -> Path:
@@ -45,47 +172,198 @@ def ai_python() -> Path:
     return Path(os.environ.get("FABRIX_AI_PYTHON", str(default))).resolve()
 
 
-def run_pipeline(source: Path, directory: Path, media_type: str) -> dict:
-    """Run the reviewed local worker without a shell or user-controlled command."""
+def worker_command() -> list[str]:
+    """Return the reviewed local warm-worker command without a shell."""
     interpreter = ai_python()
     if not interpreter.is_file() or not (ROOT / "ai/models/best.pt").is_file():
         raise HTTPException(
             503, "AI environment or ai/models/best.pt is missing; see docs/Demo.md"
         )
+    return [str(interpreter), "-m", "ai.inference.analyze_upload", "--worker"]
+
+
+def _reset_worker_unlocked(*, graceful: bool = False) -> None:
+    global _WORKER
+    if _WORKER is not None:
+        _WORKER.close(graceful=graceful)
+        _WORKER = None
+
+
+def shutdown_worker() -> None:
+    """Cleanly terminate the warm AI worker on FastAPI shutdown or process exit."""
+    acquired = LOCK.acquire(timeout=2.0)
     try:
-        process = subprocess.run(
-            [
-                str(interpreter),
-                "-m",
-                "ai.inference.analyze_upload",
-                str(source),
-                str(directory),
-                media_type,
-            ],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=120,
-            check=False,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        _reset_worker_unlocked(graceful=acquired)
+    finally:
+        if acquired:
+            LOCK.release()
+
+
+atexit.register(shutdown_worker)
+
+
+def cleanup_old_artifacts(now: float | None = None) -> int:
+    """Remove demo artifact UUID folders older than ARTIFACT_MAX_AGE_SECONDS."""
+    if not ARTIFACTS.is_dir():
+        return 0
+    current = time.time() if now is None else now
+    removed = 0
+    for entry in list(ARTIFACTS.iterdir()):
+        try:
+            if not entry.is_dir() or not UUID_HEX_RE.fullmatch(entry.name):
+                continue
+            if current - entry.stat().st_mtime > ARTIFACT_MAX_AGE_SECONDS:
+                shutil.rmtree(entry)
+                removed += 1
+        except OSError as exc:
+            logger.warning("Skipping stale artifact cleanup for %s: %s", entry, exc)
+    return removed
+
+
+def _clean_partial_outputs(directory: Path, source: Path) -> None:
+    """Clear partial worker outputs before a single crash-recovery retry."""
+    if not directory.is_dir():
+        return
+    for item in list(directory.iterdir()):
+        if item == source:
+            continue
+        try:
+            if item.is_dir():
+                shutil.rmtree(item)
+            else:
+                item.unlink()
+        except OSError:
+            pass
+
+
+def _ensure_worker_unlocked(request_id: str, directory: Path) -> _PersistentWorker:
+    """Start the warm AI worker lazily with bounded retries under LOCK."""
+    global _WORKER
+    if _WORKER is not None and _WORKER.is_alive():
+        return _WORKER
+    _reset_worker_unlocked(graceful=False)
+    command = worker_command()
+    attempt_logs: list[str] = []
+    for attempt in range(1, STARTUP_MAX_ATTEMPTS + 1):
+        candidate = _PersistentWorker(command)
+        try:
+            raw = candidate.readline(timeout=WORKER_STARTUP_TIMEOUT_SECONDS)
+            handshake = json.loads(raw)
+            if not isinstance(handshake, dict) or handshake.get("status") != "ready":
+                raise _WorkerDiedError(f"Unexpected worker handshake: {raw!r}")
+            candidate.ready_info = handshake
+            _WORKER = candidate
+            return candidate
+        except (
+            queue.Empty,
+            _WorkerDiedError,
+            OSError,
+            json.JSONDecodeError,
+            ValueError,
+        ) as exc:
+            diag = candidate.stderr_tail() or str(exc)
+            candidate.close(graceful=False)
+            attempt_logs.append(f"[attempt {attempt}/{STARTUP_MAX_ATTEMPTS}]\n{diag}")
+            logger.warning(
+                "AI worker startup attempt %d/%d failed (request_id=%s): %s",
+                attempt,
+                STARTUP_MAX_ATTEMPTS,
+                request_id,
+                diag,
+            )
+            if attempt < STARTUP_MAX_ATTEMPTS and STARTUP_BACKOFF_SECONDS:
+                delay = STARTUP_BACKOFF_SECONDS[
+                    min(attempt - 1, len(STARTUP_BACKOFF_SECONDS) - 1)
+                ]
+                if delay > 0:
+                    time.sleep(delay)
+    if directory.is_dir():
+        (directory / "error.log").write_text(
+            "\n\n".join(attempt_logs), encoding="utf-8"
         )
-    except subprocess.TimeoutExpired as exc:
-        raise HTTPException(
-            504, "Analysis exceeded 120 seconds; try a shorter/smaller file"
-        ) from exc
-    if process.returncode:
-        # Keep diagnostics local; never send environment paths/tracebacks to the UI.
-        (directory / "error.log").write_text(process.stderr, encoding="utf-8")
-        error_file = directory / "error.json"
-        if error_file.is_file():
-            message = json.loads(error_file.read_text(encoding="utf-8"))["detail"]
-            raise HTTPException(422, message)
-        raise HTTPException(
-            500, "Detection failed; inspect the local analysis error.log"
+    logger.error(
+        "AI worker failed to start after %d attempts (request_id=%s)",
+        STARTUP_MAX_ATTEMPTS,
+        request_id,
+    )
+    raise HTTPException(
+        503,
+        f"AI worker failed to start after {STARTUP_MAX_ATTEMPTS} attempts "
+        f"(possible WinError 4551 / Application Control block); request_id={request_id}",
+    )
+
+
+def run_pipeline(source: Path, directory: Path, media_type: str) -> dict:
+    """Dispatch one job to the warm worker under LOCK, restarting on worker death."""
+    request_id = directory.name
+    last_crash = ""
+    for job_attempt in (1, 2):
+        if job_attempt == 2:
+            _clean_partial_outputs(directory, source)
+            logger.warning(
+                "AI worker died during request_id=%s; restarting and retrying once",
+                request_id,
+            )
+        worker = _ensure_worker_unlocked(request_id, directory)
+        try:
+            worker.send(
+                {
+                    "request_id": request_id,
+                    "source": str(source),
+                    "directory": str(directory),
+                    "media_type": media_type,
+                }
+            )
+            raw_line = worker.readline(timeout=WORKER_JOB_TIMEOUT_SECONDS)
+            message = json.loads(raw_line)
+            if not isinstance(message, dict) or message.get("request_id") != request_id:
+                raise _WorkerDiedError(f"Mismatched worker response: {raw_line!r}")
+        except queue.Empty as exc:
+            _reset_worker_unlocked(graceful=False)
+            logger.error(
+                "AI worker timed out after %.1fs; killed worker (request_id=%s)",
+                WORKER_JOB_TIMEOUT_SECONDS,
+                request_id,
+            )
+            raise HTTPException(
+                504,
+                f"Analysis exceeded {int(WORKER_JOB_TIMEOUT_SECONDS)} seconds; "
+                f"try a shorter/smaller file (request_id={request_id})",
+            ) from exc
+        except (_WorkerDiedError, json.JSONDecodeError) as exc:
+            last_crash = worker.stderr_tail() or str(exc)
+            _reset_worker_unlocked(graceful=False)
+            if job_attempt == 1:
+                continue
+            if directory.is_dir():
+                (directory / "error.log").write_text(
+                    f"[request_id={request_id}]\n{last_crash}", encoding="utf-8"
+                )
+            logger.error(
+                "AI worker crashed repeatedly (request_id=%s): %s",
+                request_id,
+                last_crash,
+            )
+            raise HTTPException(
+                500, f"Internal analysis error (request_id={request_id})"
+            ) from exc
+
+        status = message.get("status")
+        if status == "ok" and isinstance(message.get("result"), dict):
+            return message["result"]
+        if status == "input_error":
+            detail = str(
+                message.get("detail")
+                or "Media could not be decoded or processed; try another file"
+            )
+            raise HTTPException(422, detail)
+        logger.error(
+            "AI worker reported internal inference error (%s) for request_id=%s",
+            message.get("error_type", "unknown"),
+            request_id,
         )
-    return json.loads((directory / "result.json").read_text(encoding="utf-8"))
+        raise HTTPException(500, f"Internal analysis error (request_id={request_id})")
+    raise HTTPException(500, f"Internal analysis error (request_id={request_id})")
 
 
 def _validate_threshold_overrides(
@@ -291,50 +569,58 @@ def analyze_upload(
     extension = Path(file.filename or "").suffix.lower()
     if extension not in IMAGE_EXTENSIONS | VIDEO_EXTENSIONS:
         raise HTTPException(415, "Choose a PNG/JPEG image or MP4/AVI/MOV/WebM video")
-    if not LOCK.acquire(blocking=False):
-        raise HTTPException(409, "Another analysis is running; wait and try again")
+    if not LOCK.acquire(timeout=LOCK_TIMEOUT_SECONDS):
+        raise HTTPException(409, "Analysis already in progress; wait and try again")
     try:
         media_type: Literal["image", "video"] = (
             "image" if extension in IMAGE_EXTENSIONS else "video"
         )
-        response, _ = _process_single_file_unlocked(
-            file,
-            extension=extension,
-            media_type=media_type,
-            grading_preset=grading_preset,
-            pixels_per_inch=pixels_per_inch,
-            fabric_width_inches=fabric_width_inches,
-            inspected_length_inches=inspected_length_inches,
-            custom_grade_a_max=custom_grade_a_max,
-            custom_grade_b_max=custom_grade_b_max,
-            user_role=user_role,
-        )
-        assigned_roll_id = machine_report_service.make_roll_code(response.analysis_id)
-        response = response.model_copy(
-            update={
-                "roll_id": assigned_roll_id,
-                "machine_id": normalized_machine,
-                "shift": shift,
-                "inspected_by": inspected_by,
-            }
-        )
-        (ARTIFACTS / response.analysis_id / "response.json").write_text(
-            response.model_dump_json(indent=2), encoding="utf-8"
-        )
-        machine_report_service.record_faults_for_inspection(
-            machine_id=normalized_machine,
-            roll_code=assigned_roll_id,
-            grade=response.grade,
-            track_alignment_warning=response.track_alignment_warning,
-            aligned_track_x=response.aligned_track_x,
-            aligned_defect_count=response.aligned_defect_count,
-            defect_counts={
-                name: entry.count
-                for name, entry in response.defect_breakdown_by_class.items()
-            },
-            detections=response.detections,
-        )
-        return response
+        try:
+            response, _ = _process_single_file_unlocked(
+                file,
+                extension=extension,
+                media_type=media_type,
+                grading_preset=grading_preset,
+                pixels_per_inch=pixels_per_inch,
+                fabric_width_inches=fabric_width_inches,
+                inspected_length_inches=inspected_length_inches,
+                custom_grade_a_max=custom_grade_a_max,
+                custom_grade_b_max=custom_grade_b_max,
+                user_role=user_role,
+            )
+            assigned_roll_id = machine_report_service.make_roll_code(
+                response.analysis_id
+            )
+            response = response.model_copy(
+                update={
+                    "roll_id": assigned_roll_id,
+                    "machine_id": normalized_machine,
+                    "shift": shift,
+                    "inspected_by": inspected_by,
+                }
+            )
+            (ARTIFACTS / response.analysis_id / "response.json").write_text(
+                response.model_dump_json(indent=2), encoding="utf-8"
+            )
+            machine_report_service.record_faults_for_inspection(
+                machine_id=normalized_machine,
+                roll_code=assigned_roll_id,
+                grade=response.grade,
+                track_alignment_warning=response.track_alignment_warning,
+                aligned_track_x=response.aligned_track_x,
+                aligned_defect_count=response.aligned_defect_count,
+                defect_counts={
+                    name: entry.count
+                    for name, entry in response.defect_breakdown_by_class.items()
+                },
+                detections=response.detections,
+            )
+            return response
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.exception("Internal analysis failure")
+            raise HTTPException(500, "Internal analysis error") from exc
     finally:
         file.file.close()
         LOCK.release()

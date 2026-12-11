@@ -1,5 +1,7 @@
 """Deterministic boundary/video tests; real checkpoint checks use verify_detection."""
 
+import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,9 +11,11 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
+from ai.inference.analyze_upload import serve_worker
 from ai.inference.run_detection import (
     CLASS_NAMES,
     FabricDetector,
+    InputValidationError,
     annotate,
     detect_image,
 )
@@ -109,6 +113,128 @@ class DetectionTests(unittest.TestCase):
                 process_video(source, output, StubDetector())
             with self.assertRaises(FileNotFoundError):
                 process_video(Path(directory) / "missing.avi", output, StubDetector())
+
+    def test_box_boundary_clamp_within_tolerance_and_reject_beyond(self):
+        detector = FabricDetector.__new__(FabricDetector)
+        detector.confidence, detector.iou, detector.device = 0.25, 0.7, "cpu"
+        frame = np.zeros((40, 50, 3), np.uint8)
+
+        class ClampedData:
+            def cpu(self):
+                return self
+
+            def tolist(self):
+                return [[-5e-4, -1e-3, 50.0 + 9e-4, 40.0 + 1e-3, 0.85, 0.0]]
+
+        detector.model = SimpleNamespace(
+            predict=lambda **kwargs: [
+                SimpleNamespace(boxes=SimpleNamespace(data=ClampedData()))
+            ]
+        )
+        detections = detector.predict(frame)
+        self.assertEqual(len(detections), 1)
+        self.assertEqual(detections[0]["xyxy"], [0.0, 0.0, 50.0, 40.0])
+
+        for bad_box in (
+            [-1.1e-3, 1.0, 10.0, 10.0, 0.8, 0.0],
+            [1.0, -2e-3, 10.0, 10.0, 0.8, 0.0],
+            [1.0, 1.0, 50.0 + 1.5e-3, 10.0, 0.8, 0.0],
+            [1.0, 1.0, 10.0, 40.0 + 2e-3, 0.8, 0.0],
+            [-5e-4, 1.0, 0.0, 10.0, 0.8, 0.0],
+        ):
+            detector.model = SimpleNamespace(
+                predict=lambda row=bad_box, **kwargs: [
+                    SimpleNamespace(
+                        boxes=SimpleNamespace(
+                            data=SimpleNamespace(
+                                cpu=lambda: SimpleNamespace(tolist=lambda: [row])
+                            )
+                        )
+                    )
+                ]
+            )
+            with self.assertRaises(ValueError) as ctx:
+                detector.predict(frame)
+            self.assertNotIsInstance(ctx.exception, InputValidationError)
+
+    def test_worker_separates_input_validation_from_internal_errors(self):
+        class WorkerStubDetector(StubDetector):
+            sha256 = "f" * 64
+            fail_on_job = False
+            calls = 0
+
+            def predict(self, frame):
+                self.calls += 1
+                if self.fail_on_job and self.calls > 1:
+                    raise ValueError("Invalid class/confidence/original-frame box")
+                return super().predict(frame)
+
+        stub = WorkerStubDetector()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            valid_img = root / "valid.png"
+            cv2.imwrite(str(valid_img), np.zeros((32, 32, 3), np.uint8))
+            corrupt_img = root / "corrupt.png"
+            corrupt_img.write_bytes(b"not an image")
+            d1, d2, d3 = root / "j1", root / "j2", root / "j3"
+            for d in (d1, d2, d3):
+                d.mkdir()
+            jobs = [
+                json.dumps(
+                    {
+                        "request_id": "req-1",
+                        "source": str(valid_img),
+                        "directory": str(d1),
+                        "media_type": "image",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "request_id": "req-2",
+                        "source": str(corrupt_img),
+                        "directory": str(d2),
+                        "media_type": "image",
+                    }
+                ),
+                json.dumps({"command": "shutdown"}),
+            ]
+            out, err = io.StringIO(), io.StringIO()
+            rc = serve_worker(
+                detector=stub,
+                stdin=io.StringIO("\n".join(jobs) + "\n"),
+                stdout=out,
+                stderr=err,
+            )
+            self.assertEqual(rc, 0)
+            lines = [json.loads(line) for line in out.getvalue().splitlines()]
+            self.assertEqual(lines[0]["status"], "ready")
+            self.assertEqual(lines[1]["status"], "ok")
+            self.assertEqual(lines[2]["status"], "input_error")
+            self.assertEqual(lines[3]["status"], "bye")
+
+            stub.fail_on_job = True
+            stub.calls = 0
+            out2, err2 = io.StringIO(), io.StringIO()
+            serve_worker(
+                detector=stub,
+                stdin=io.StringIO(
+                    json.dumps(
+                        {
+                            "request_id": "req-3",
+                            "source": str(valid_img),
+                            "directory": str(d3),
+                            "media_type": "image",
+                        }
+                    )
+                    + "\n"
+                ),
+                stdout=out2,
+                stderr=err2,
+            )
+            lines2 = [json.loads(line) for line in out2.getvalue().splitlines()]
+            self.assertEqual(lines2[1]["status"], "internal_error")
+            self.assertFalse((d3 / "error.json").exists())
+            self.assertIn("req-3", (d3 / "error.log").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

@@ -35,6 +35,23 @@ def check(output: Path) -> None:
                 and r["split"] == split
                 and r["annotation_kind"] != "classification_only"
             ]
+            if (
+                track == "multiclass"
+                and split == "train"
+                and (output / "detector_train.txt").is_file()
+            ):
+                selected_paths = {
+                    line.strip().removeprefix("./")
+                    for line in (output / "detector_train.txt")
+                    .read_text(encoding="utf-8")
+                    .splitlines()
+                    if line.strip()
+                }
+                expected = [r for r in expected if r["image"] in selected_paths]
+                if any(r["annotation_kind"] == "weak_full_image" for r in expected):
+                    raise ValueError(
+                        "Weak full-image boxes leaked into detector_train.txt"
+                    )
             path = data[split]
             if track == "anomaly":
                 # All anomaly files were independently decoded by --verify.

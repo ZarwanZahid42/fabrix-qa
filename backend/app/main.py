@@ -1,7 +1,7 @@
 """FastAPI application wiring SQLite DB, JWT auth, 3-role RBAC, ASTM D5430-13 grading, and maintenance APIs."""
 
 import os
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -14,13 +14,18 @@ from app.api.auth import router as auth_router
 from app.api.grading import router as grading_router
 from app.api.machines import router as machines_router
 from app.db.database import init_db_and_seed
+from app.services import analysis_service
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
-    """Initialize SQLite tables and seed demo accounts and machine reports on startup."""
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Initialize SQLite DB, prune expired demo artifacts on startup, and stop the warm AI worker on exit."""
     init_db_and_seed()
-    yield
+    analysis_service.cleanup_old_artifacts()
+    try:
+        yield
+    finally:
+        analysis_service.shutdown_worker()
 
 
 app = FastAPI(title="FabriX-QA API", version="0.5.0", lifespan=lifespan)

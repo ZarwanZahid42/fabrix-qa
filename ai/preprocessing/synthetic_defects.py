@@ -19,7 +19,17 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from build_dataset import NAMES, ROOT, load_rgb, read_yolo, to_yolo, verify_row
+from build_dataset import (
+    DEFAULT_MAX_CLASS_MULTIPLE,
+    NAMES,
+    PRIORITY_CLASSES,
+    ROOT,
+    load_rgb,
+    read_yolo,
+    select_detector_train,
+    to_yolo,
+    verify_row,
+)
 
 CLASSES = ("crease", "edge_damage", "foreign_object")
 VERSION = "procedural-fabric-v1"
@@ -605,18 +615,33 @@ def generate(
             ]
         ),
     )
+    build_cfg = (
+        json.loads((output / "build-config.json").read_text(encoding="utf-8"))
+        if (output / "build-config.json").is_file()
+        else {}
+    )
+    cap_mult = build_cfg.get("max_class_multiple", DEFAULT_MAX_CLASS_MULTIPLE)
+    prio_cls = tuple(build_cfg.get("priority_classes", PRIORITY_CLASSES))
+    selected_det, det_balance = select_detector_train(
+        combined,
+        seed=seed,
+        max_class_multiple=cap_mult,
+        priority_classes=prio_cls,
+    )
+    selected_real, _ = select_detector_train(
+        real,
+        seed=seed,
+        max_class_multiple=cap_mult,
+        priority_classes=prio_cls,
+    )
+    atomic_text(
+        output / "detector-train-balance.json",
+        json.dumps(det_balance, indent=2, sort_keys=True) + "\n",
+    )
     for name, selection in (
         ("synthetic_train.txt", all_synthetic),
-        (
-            "real_train.txt",
-            [
-                r
-                for r in real
-                if r["track"] == "multiclass"
-                and r["split"] == "train"
-                and r["annotation_kind"] != "classification_only"
-            ],
-        ),
+        ("real_train.txt", selected_real),
+        ("detector_train.txt", selected_det),
     ):
         atomic_text(output / name, "".join("./" + r["image"] + "\n" for r in selection))
     montage(all_synthetic, output, output / "_sanity_check" / "synthetic_contact.jpg")

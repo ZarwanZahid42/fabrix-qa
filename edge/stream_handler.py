@@ -16,7 +16,12 @@ import cv2
 # Support both `python -m edge.stream_handler` and direct script invocation.
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from ai.inference.run_detection import DEFAULT_WEIGHTS, FabricDetector, annotate
+from ai.inference.run_detection import (
+    DEFAULT_WEIGHTS,
+    FabricDetector,
+    InputValidationError,
+    annotate,
+)
 
 
 def process_video(
@@ -42,17 +47,19 @@ def process_video(
     frames = detected_frames = total_boxes = 0
     try:
         if not capture.isOpened():
-            raise ValueError(f"Cannot open video: {source}")
+            raise InputValidationError(f"Cannot open video: {source}")
         fps = capture.get(cv2.CAP_PROP_FPS)
         if not math.isfinite(fps) or fps <= 0:
-            raise ValueError("Video lacks a valid frame rate; refusing guessed timing")
+            raise InputValidationError(
+                "Video lacks a valid frame rate; refusing guessed timing"
+            )
         expected = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
         ok, frame = capture.read()
         if not ok:
-            raise ValueError("Video has no decodable frames")
+            raise InputValidationError("Video has no decodable frames")
         height, width = frame.shape[:2]
         if width % 2 or height % 2:
-            raise ValueError(
+            raise InputValidationError(
                 "Encoder requires even dimensions; refusing silent cropping"
             )
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -67,14 +74,14 @@ def process_video(
         with (staging / "frames.jsonl").open("x", encoding="utf-8") as log:
             while ok:
                 if max_frames is not None and frames >= max_frames:
-                    raise ValueError("Video exceeds the frame limit")
+                    raise InputValidationError("Video exceeds the frame limit")
                 if (
                     max_pixels is not None
                     and frame.shape[0] * frame.shape[1] > max_pixels
                 ):
-                    raise ValueError("Video exceeds the frame pixel limit")
+                    raise InputValidationError("Video exceeds the frame pixel limit")
                 if frame.shape[:2] != (height, width):
-                    raise ValueError("Frame dimensions changed mid-stream")
+                    raise InputValidationError("Frame dimensions changed mid-stream")
                 detections = detector.predict(frame)
                 writer.write(annotate(frame, detections))
                 log.write(
@@ -92,7 +99,7 @@ def process_video(
                 total_boxes += len(detections)
                 ok, frame = capture.read()
         if expected > 0 and frames != expected:
-            raise ValueError(
+            raise InputValidationError(
                 f"Truncated/decode failure: expected {expected}, read {frames}; {staging}"
             )
         writer.release()

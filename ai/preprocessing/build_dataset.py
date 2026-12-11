@@ -57,9 +57,119 @@ AITEX = {
     "036": ("weft_crack", "weave_error"),
 }
 TILDA = {0: "hole", 1: "foreign_object", 2: "stain", 3: "weave_error"}
-SOURCES = ["rmshashi_fabric_defect", "aitex", "tilda_400", "zju_leaper", "mvtec_ad"]
+# Single authoritative MVTec carpet/grid subtype taxonomy. Subtypes mapped to
+# None (cut, bent, broken by default) stay in source-manifest.jsonl with full
+# raw_label and hash provenance, but are excluded from detector outputs unless
+# explicitly enabled via resolve_mvtec_taxonomy / --mvtec-map SUBTYPE=CLASS.
+MVTEC_TAXONOMY: dict[str, str | None] = {
+    "good": "normal",
+    "thread": "weave_error",
+    "hole": "hole",
+    "metal_contamination": "foreign_object",
+    "glue": "foreign_object",
+    "color": "stain",
+    "cut": None,
+    "bent": None,
+    "broken": None,
+}
+MVTEC_CONFIGURABLE_SUBTYPES = ("cut", "bent", "broken")
+PRIORITY_CLASSES = ("hole", "stain", "weave_error", "pattern_break")
+SECONDARY_CLASSES = ("foreign_object", "crease", "edge_damage")
+DEFAULT_MAX_CLASS_MULTIPLE: float | None = 2.0
 SPLITS = ("train", "val", "test")
 AITEX_TILING = {"size": 256, "stride": 192, "backgrounds_per_positive": 0.25}
+
+# Declarative source registry. Adding a standard folder-classified or YOLO-box
+# dataset requires only adding a config entry here (or passing source_registry /
+# --extra-sources JSON) without editing scan_sources, inspect_record, build, or
+# verify. Note: Kaggle priemshpathirana/fabric-stain-dataset (CC0) is NOT yet
+# registered here because ai/datasets/raw/ does not contain it yet; inspect its
+# actual extracted folder/annotation format before adding its entry.
+SOURCE_REGISTRY: dict[str, dict[str, Any]] = {
+    "rmshashi_fabric_defect": {
+        "enabled": True,
+        "folder": "rmshashi_fabric_defect",
+        "adapter": "folder_classes",
+        "track": "multiclass",
+        "root_subdir": "Data Set",
+        "extensions": (".jpg",),
+        "positive_annotation_kind": "weak_full_image",
+        "folder_map": {
+            "hole": "hole",
+            "horizontal": "weave_error",
+            "verticle": "weave_error",
+            "captured/Hole": "hole",
+            "captured/Lines": "weave_error",
+        },
+        "normalize_raw_label": {"verticle": "vertical"},
+        "license": "unspecified (academic evaluation authorized)",
+        "attribution": "https://www.kaggle.com/datasets/rmshashi/fabric-defect-dataset",
+    },
+    "aitex": {
+        "enabled": True,
+        "folder": "aitex",
+        "adapter": "aitex_masks",
+        "track": "multiclass",
+        "code_map": AITEX,
+        "unmapped_bucket": "aitex_unmapped",
+        "license": "unspecified (Silvestre-Blanes et al., 2019)",
+        "attribution": "https://www.kaggle.com/datasets/nexuswho/aitex-fabric-image-database",
+    },
+    "tilda_400": {
+        "enabled": True,
+        "folder": "tilda_400",
+        "adapter": "yolo_boxes",
+        "track": "multiclass",
+        "images_subdir": "images",
+        "labels_subdir": "labels",
+        "masks_subdir": "masks",
+        "extensions": (".tif",),
+        "class_id_map": TILDA,
+        "unmapped_bucket": "tilda_unmapped",
+        "reconcile_masks": True,
+        "license": "CC BY-NC-SA 4.0 (subset publisher)",
+        "attribution": "https://www.kaggle.com/datasets/angelolmg/tilda-400",
+    },
+    "zju_leaper": {
+        "enabled": True,
+        "folder": "zju_leaper",
+        "adapter": "zju_xml",
+        "track": "anomaly",
+        "license": "CC BY-NC-SA 4.0 (academic use)",
+        "attribution": "http://www.qaas.zju.edu.cn/zju-leaper/",
+    },
+    "mvtec_ad": {
+        "enabled": True,
+        "folder": "mvtec_ad",
+        "adapter": "mvtec_subtypes",
+        "track": "multiclass",
+        "categories": ("carpet", "grid"),
+        "splits": ("train", "test"),
+        "license": "CC BY-NC-SA 4.0",
+        "attribution": "https://www.mvtec.com/company/research/datasets/mvtec-ad",
+    },
+}
+SOURCES = [name for name, spec in SOURCE_REGISTRY.items() if spec.get("enabled", True)]
+
+
+def resolve_mvtec_taxonomy(
+    overrides: dict[str, str | None] | None = None,
+) -> dict[str, str | None]:
+    """Validate and merge optional MVTec subtype overrides (e.g. cut/bent/broken)."""
+    mapping = dict(MVTEC_TAXONOMY)
+    if not overrides:
+        return mapping
+    valid_targets = set(NAMES) | {"normal"}
+    for subtype, raw_target in overrides.items():
+        if subtype not in MVTEC_TAXONOMY:
+            raise ValueError(f"Unknown MVTec subtype in override: {subtype}")
+        target = None if raw_target in (None, "exclude", "none") else raw_target
+        if target is not None and target not in valid_targets:
+            raise ValueError(
+                f"Invalid MVTec target class '{raw_target}' for subtype '{subtype}'"
+            )
+        mapping[subtype] = target
+    return mapping
 
 
 def digest(data: bytes) -> str:
@@ -243,99 +353,126 @@ def read_yolo(path: Path, width: int, height: int) -> tuple[list, list[int]]:
     return boxes, classes
 
 
-def scan_sources(raw: Path) -> list[dict[str, Any]]:
-    """Inspect actual structures before any image conversion; retain raw labels."""
-    records: list[dict[str, Any]] = []
+def _iter_extensions(
+    base: Path, extensions: tuple[str, ...], recursive: bool = True
+) -> list[Path]:
+    allowed = {ext.lower() for ext in extensions}
+    iterator = base.rglob("*") if recursive else base.iterdir()
+    return sorted(p for p in iterator if p.is_file() and p.suffix.lower() in allowed)
 
-    def add(source: str, path: Path, label: str, **extra: Any) -> None:
-        rel = path.relative_to(raw).as_posix()
-        records.append(
+
+def _scan_folder_classes(
+    source: str, base: Path, spec: dict[str, Any], add_fn: Any
+) -> None:
+    root_sub = spec.get("root_subdir", ".")
+    scan_root = base if root_sub in ("", ".") else base / root_sub
+    if not scan_root.is_dir():
+        raise ValueError(f"Missing folder_classes root for {source}: {scan_root}")
+    folder_map: dict[str, str | None] = spec["folder_map"]
+    norm_map: dict[str, str] = spec.get("normalize_raw_label", {})
+    pos_kind = spec.get("positive_annotation_kind", "weak_full_image")
+    track = spec.get("track", "multiclass")
+    for path in _iter_extensions(scan_root, tuple(spec["extensions"]), recursive=True):
+        folder = path.parent.relative_to(scan_root).as_posix()
+        if folder not in folder_map:
+            raise ValueError(f"Unknown {source} folder: {folder}")
+        mapped = folder_map[folder]
+        excluded = mapped is None
+        kind = (
+            "excluded_from_detector"
+            if excluded
+            else ("normal" if mapped == "normal" else pos_kind)
+        )
+        extra: dict[str, Any] = {
+            "raw_label": folder,
+            "track": track,
+            "detector_excluded": excluded,
+            "annotation_kind": kind,
+        }
+        if norm_map:
+            extra["normalized_source_label"] = norm_map.get(folder, folder)
+        if excluded:
+            extra["exclusion_reason"] = f"{source} folder '{folder}' excluded by config"
+        add_fn(source, path, "excluded" if excluded else mapped, **extra)
+
+
+def _scan_yolo_boxes(
+    source: str, base: Path, spec: dict[str, Any], add_fn: Any
+) -> None:
+    img_dir = base / spec.get("images_subdir", "images")
+    lbl_dir = base / spec.get("labels_subdir", "labels")
+    masks_sub = spec.get("masks_subdir")
+    mask_dir = (base / masks_sub) if masks_sub else None
+    mask_ext = spec.get("mask_extension", ".png")
+    raw_map = spec["class_id_map"]
+    id_map = {int(k): v for k, v in raw_map.items()}
+    unmapped = spec.get("unmapped_bucket")
+    reconcile = bool(spec.get("reconcile_masks", False))
+    track = spec.get("track", "multiclass")
+    for path in _iter_extensions(img_dir, tuple(spec["extensions"]), recursive=False):
+        label = lbl_dir / (path.stem + ".txt")
+        if not label.is_file():
+            raise ValueError(f"Missing {source} YOLO label: {path}")
+        masks: list[str] = []
+        if mask_dir is not None:
+            mask = mask_dir / (path.stem + mask_ext)
+            if not mask.is_file():
+                raise ValueError(f"Missing {source} mask annotation: {path}")
+            masks = [str(mask)]
+        ids = sorted(
             {
-                "source": source,
-                "raw": rel,
-                "path": str(path),
-                "id": source + "_" + digest(rel.encode())[:20],
-                "class_name": label,
-                "track": "multiclass",
-                "masks": [],
-                "annotation_kind": "mask",
-                "native_split": None,
-                **extra,
+                int(line.split()[0])
+                for line in label.read_text(encoding="utf-8").splitlines()
+                if line.strip()
             }
         )
-
-    for source in SOURCES:
-        directory = raw / source
-        if not directory.is_dir() or not any(directory.iterdir()):
-            raise ValueError(f"Missing/empty source: {directory}")
-    base = raw / SOURCES[0] / "Data Set"
-    folder_map = {
-        "hole": "hole",
-        "horizontal": "weave_error",
-        "verticle": "weave_error",
-        "captured/Hole": "hole",
-        "captured/Lines": "weave_error",
-    }
-    for path in sorted(base.rglob("*.jpg")):
-        folder = path.parent.relative_to(base).as_posix()
-        if folder not in folder_map:
-            raise ValueError(f"Unknown rmshashi folder: {folder}")
-        add(
-            SOURCES[0],
+        if unmapped is None and any(c not in id_map for c in ids):
+            raise ValueError(f"Unmapped class ID in {label}: {ids}")
+        names = sorted({id_map.get(c, unmapped) for c in ids})  # type: ignore[arg-type]
+        add_fn(
+            source,
             path,
-            folder_map[folder],
-            raw_label=folder,
-            normalized_source_label="vertical" if folder == "verticle" else folder,
-            annotation_kind="weak_full_image",
+            "+".join(names) if names else "normal",
+            track=track,
+            raw_label=ids,
+            label_file=str(label),
+            masks=masks,
+            annotation_kind="yolo",
+            yolo_class_map={str(k): v for k, v in id_map.items()},
+            yolo_unmapped_bucket=unmapped,
+            reconcile_masks=reconcile,
+            mapping_status=(
+                "researched" if all(c in id_map for c in ids) else "unmapped/bucketed"
+            ),
         )
 
-    base = raw / "aitex"
+
+def _scan_aitex_masks(
+    source: str, base: Path, spec: dict[str, Any], add_fn: Any
+) -> None:
+    code_map = spec.get("code_map", AITEX)
+    unmapped = spec.get("unmapped_bucket", "aitex_unmapped")
     for path in sorted((base / "Defect_images").glob("*.png")):
         code = path.stem.split("_")[1]
-        name, cls = AITEX.get(code, (code, "aitex_unmapped"))
+        name, cls = code_map.get(code, (code, unmapped))
         masks = sorted((base / "Mask_images").glob(path.stem + "_mask*.png"))
         kind = "mask" if masks else "classification_only"
-        add(
-            "aitex",
+        add_fn(
+            source,
             path,
             cls,
             raw_label=code,
             documented_label=name,
-            mapping_status="researched" if code in AITEX else "unmapped/bucketed",
+            mapping_status="researched" if code in code_map else "unmapped/bucketed",
             annotation_kind=kind,
             masks=[str(p) for p in masks],
         )
     for path in sorted((base / "NODefect_images").rglob("*.png")):
-        add("aitex", path, "normal", raw_label="000", annotation_kind="normal")
+        add_fn(source, path, "normal", raw_label="000", annotation_kind="normal")
 
-    base = raw / "tilda_400"
-    for path in sorted((base / "images").glob("*.tif")):
-        label = base / "labels" / (path.stem + ".txt")
-        mask = base / "masks" / (path.stem + ".png")
-        if not label.is_file() or not mask.is_file():
-            raise ValueError(f"Missing TILDA annotation: {path}")
-        ids = sorted(
-            {
-                int(line.split()[0])
-                for line in label.read_text().splitlines()
-                if line.strip()
-            }
-        )
-        names = sorted({TILDA.get(c, "tilda_unmapped") for c in ids})
-        add(
-            "tilda_400",
-            path,
-            "+".join(names) if names else "normal",
-            raw_label=ids,
-            label_file=str(label),
-            masks=[str(mask)],
-            annotation_kind="yolo",
-            mapping_status=(
-                "researched" if all(c in TILDA for c in ids) else "unmapped/bucketed"
-            ),
-        )
 
-    base = raw / "zju_leaper"
+def _scan_zju_xml(source: str, base: Path, spec: dict[str, Any], add_fn: Any) -> None:
+    track = spec.get("track", "anomaly")
     split_data = json.loads((base / "ImageSets" / "total.json").read_text())
     native = {
         str(i): s for v in split_data.values() for s, ids in v.items() for i in ids
@@ -356,12 +493,12 @@ def scan_sources(raw: Path) -> list[dict[str, Any]]:
             [int(b.findtext(k)) for k in ("xmin", "ymin", "xmax", "ymax")]
             for b in node.findall("bbox")
         ]
-        add(
-            "zju_leaper",
+        add_fn(
+            source,
             path,
             "defective" if flag == "1" else "normal",
             raw_label=int(flag),
-            track="anomaly",
+            track=track,
             masks=masks,
             annotation_kind="mask" if flag == "1" else "normal",
             native_split=native.get(path.stem),
@@ -371,11 +508,21 @@ def scan_sources(raw: Path) -> list[dict[str, Any]]:
             native_boxes=native_boxes,
         )
 
-    base = raw / "mvtec_ad"
-    for category in ("carpet", "grid"):
-        for split in ("train", "test"):
+
+def _scan_mvtec_subtypes(
+    source: str,
+    base: Path,
+    spec: dict[str, Any],
+    add_fn: Any,
+    mvtec_map: dict[str, str | None],
+) -> None:
+    for category in spec.get("categories", ("carpet", "grid")):
+        for split in spec.get("splits", ("train", "test")):
             for path in sorted((base / category / split).rglob("*.png")):
                 subtype = path.parent.name
+                if subtype not in mvtec_map:
+                    raise ValueError(f"Unknown MVTec subtype: {category}/{subtype}")
+                mapped_class = mvtec_map[subtype]
                 masks = (
                     []
                     if subtype == "good"
@@ -389,19 +536,99 @@ def scan_sources(raw: Path) -> list[dict[str, Any]]:
                         )
                     ]
                 )
-                add(
-                    "mvtec_ad",
+                excluded = mapped_class is None
+                add_fn(
+                    source,
                     path,
-                    "normal" if subtype == "good" else "pattern_break",
+                    "excluded" if excluded else mapped_class,
                     raw_label=category + "/" + subtype,
                     masks=masks,
                     native_split=split,
-                    annotation_kind="normal" if subtype == "good" else "mask",
+                    detector_excluded=excluded,
+                    exclusion_reason=(
+                        f"mvtec subtype '{subtype}' excluded from detector by MVTEC_TAXONOMY"
+                        if excluded
+                        else None
+                    ),
+                    annotation_kind=(
+                        "excluded_from_detector"
+                        if excluded
+                        else ("normal" if mapped_class == "normal" else "mask")
+                    ),
                 )
-    for source in SOURCES:
+
+
+SOURCE_ADAPTERS: dict[str, Any] = {
+    "folder_classes": _scan_folder_classes,
+    "yolo_boxes": _scan_yolo_boxes,
+    "aitex_masks": _scan_aitex_masks,
+    "zju_xml": _scan_zju_xml,
+}
+
+
+def resolve_source_registry(
+    source_registry: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Return active enabled source specs in deterministic registration order."""
+    registry = SOURCE_REGISTRY if source_registry is None else source_registry
+    active = {
+        name: dict(spec) for name, spec in registry.items() if spec.get("enabled", True)
+    }
+    if not active:
+        raise ValueError("Source registry contains zero enabled sources")
+    for name, spec in active.items():
+        adapter = spec.get("adapter")
+        if adapter not in SOURCE_ADAPTERS and adapter != "mvtec_subtypes":
+            raise ValueError(f"Unknown source adapter '{adapter}' for source '{name}'")
+    return active
+
+
+def scan_sources(
+    raw: Path,
+    mvtec_overrides: dict[str, str | None] | None = None,
+    source_registry: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Inspect configured source structures before conversion; retain raw labels."""
+    mvtec_map = resolve_mvtec_taxonomy(mvtec_overrides)
+    active_registry = resolve_source_registry(source_registry)
+    records: list[dict[str, Any]] = []
+
+    def add(source: str, path: Path, label: str, **extra: Any) -> None:
+        rel = path.relative_to(raw).as_posix()
+        records.append(
+            {
+                "source": source,
+                "raw": rel,
+                "path": str(path),
+                "id": source + "_" + digest(rel.encode())[:20],
+                "class_name": label,
+                "track": "multiclass",
+                "masks": [],
+                "annotation_kind": "mask",
+                "native_split": None,
+                **extra,
+            }
+        )
+
+    for source, spec in active_registry.items():
+        directory = raw / spec.get("folder", source)
+        if not directory.is_dir() or not any(directory.iterdir()):
+            if spec.get("required", True):
+                raise ValueError(f"Missing/empty source: {directory}")
+            continue
+        adapter = spec["adapter"]
+        if adapter == "mvtec_subtypes":
+            _scan_mvtec_subtypes(source, directory, spec, add, mvtec_map)
+        else:
+            SOURCE_ADAPTERS[adapter](source, directory, spec, add)
+
+    for source, spec in active_registry.items():
+        directory = raw / spec.get("folder", source)
+        if not directory.exists() and not spec.get("required", True):
+            continue
         subset = [r for r in records if r["source"] == source]
         if not subset:
-            raise ValueError(f"No expected images in {raw / source}")
+            raise ValueError(f"No expected images in {directory}")
         print(
             json.dumps(
                 {
@@ -444,12 +671,34 @@ def inspect_record(record: dict) -> dict:
         boxes, classes = [[0.0, 0.0, float(w), float(h)]], [cls]
     elif kind == "yolo":
         boxes, source_ids = read_yolo(Path(r["label_file"]), w, h)
-        classes = [NAMES.index(TILDA.get(c, "tilda_unmapped")) for c in source_ids]
+        raw_yolo_map = r.get("yolo_class_map")
+        yolo_map = (
+            {int(k): v for k, v in raw_yolo_map.items()}
+            if raw_yolo_map is not None
+            else TILDA
+        )
+        unmapped = r.get("yolo_unmapped_bucket", "tilda_unmapped")
+        classes = []
+        for c in source_ids:
+            mapped_cls = yolo_map.get(c, unmapped)
+            if mapped_cls is None or mapped_cls not in NAMES:
+                raise ValueError(
+                    f"Invalid/unmapped YOLO class {c} in {r['label_file']}"
+                )
+            classes.append(NAMES.index(mapped_cls))
         r["supplied_boxes"] = [list(b) for b in boxes]
         r["supplied_class_ids"] = source_ids
-        boxes, classes, r["tilda_mask_reconciliation"] = reconcile_tilda(
-            boxes, classes, mask
-        )
+        if r.get("reconcile_masks", mask is not None):
+            boxes, classes, r["tilda_mask_reconciliation"] = reconcile_tilda(
+                boxes, classes, mask
+            )
+    elif kind == "excluded_from_detector":
+        if mask is not None and not mask.any():
+            raise ValueError(
+                f"Excluded defective sample lacks nonempty mask: {r['raw']}"
+            )
+        boxes = mask_boxes(mask) if mask is not None else []
+        classes = []
     elif kind == "mask":
         if mask is None or not mask.any():
             raise ValueError(f"Defective sample lacks nonempty mask: {r['raw']}")
@@ -468,7 +717,12 @@ def inspect_record(record: dict) -> dict:
 def assign_splits(records: list[dict], seed: int) -> dict:
     """Group decoded duplicate images globally; stratify groups, not copies."""
     by_hash: dict[str, list[dict]] = defaultdict(list)
+    excluded_count = 0
     for r in records:
+        if r.get("detector_excluded", False):
+            r["split"] = None
+            excluded_count += 1
+            continue
         by_hash[r["pixel_sha256"]].append(r)
     strata: dict[str, list[str]] = defaultdict(list)
     conflicts = []
@@ -493,6 +747,7 @@ def assign_splits(records: list[dict], seed: int) -> dict:
         "duplicate_groups": sum(len(v) > 1 for v in by_hash.values()),
         "duplicate_extra_images": sum(len(v) - 1 for v in by_hash.values()),
         "label_conflicts": conflicts,
+        "excluded_source_images": excluded_count,
         "stratum_group_counts": {k: len(v) for k, v in strata.items()},
     }
 
@@ -546,6 +801,8 @@ def save_image(path: Path, image: np.ndarray, mask: bool = False) -> None:
 
 def convert_record(r: dict, out: Path, seed: int) -> list[dict]:
     """Write one original plus train-only copies with shared parent/split."""
+    if r.get("detector_excluded", False):
+        return []
     if r["source"] == "aitex" and r["annotation_kind"] != "classification_only":
         return convert_aitex_tiles(r, out, seed)
     image = load_rgb(Path(r["path"]))
@@ -833,6 +1090,198 @@ def verify_aitex_tiles(sources: list[dict], rows: list[dict], out: Path) -> None
             raise ValueError(f"AITEX foreground omitted: {source['raw']}")
 
 
+def select_detector_train(
+    rows: list[dict[str, Any]],
+    *,
+    seed: int = 42,
+    max_class_multiple: float | None = DEFAULT_MAX_CLASS_MULTIPLE,
+    priority_classes: tuple[str, ...] = PRIORITY_CLASSES,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Select weak-free detector training rows and cap classes to Kx min priority.
+
+    Weak full-image rows (e.g. rmshashi) and classification-only strips are
+    always excluded from detector training lists while remaining in manifest.jsonl
+    and classification_*.jsonl. When max_class_multiple is set and at least one
+    priority class is populated, no defect class (or normal background pool) in
+    the returned selection exceeds ceil(min_populated_priority * max_class_multiple).
+    """
+    if max_class_multiple is not None and (
+        not math.isfinite(max_class_multiple) or max_class_multiple <= 0
+    ):
+        raise ValueError("max_class_multiple must be positive finite or None")
+    unknown_prio = [c for c in priority_classes if c not in NAMES]
+    if unknown_prio:
+        raise ValueError(f"Unknown priority classes: {unknown_prio}")
+
+    multiclass_train = [
+        r for r in rows if r["track"] == "multiclass" and r["split"] == "train"
+    ]
+    weak_excluded = sum(
+        r["annotation_kind"] == "weak_full_image" for r in multiclass_train
+    )
+    cls_only_excluded = sum(
+        r["annotation_kind"] == "classification_only" for r in multiclass_train
+    )
+    eligible = [
+        r
+        for r in multiclass_train
+        if r["annotation_kind"] not in ("weak_full_image", "classification_only")
+    ]
+
+    raw_counts: Counter[str] = Counter(
+        NAMES[int(c)] for r in eligible for c in set(r["classes"])
+    )
+    raw_normals = sum(not r["classes"] for r in eligible)
+    populated_priority = {
+        cls: raw_counts[cls] for cls in priority_classes if raw_counts[cls] > 0
+    }
+    empty_priority = [cls for cls in priority_classes if raw_counts[cls] == 0]
+
+    if max_class_multiple is not None and populated_priority:
+        anchor_class = min(
+            populated_priority, key=lambda name: (populated_priority[name], name)
+        )
+        anchor_count = populated_priority[anchor_class]
+        cap: int | None = max(1, math.ceil(anchor_count * max_class_multiple))
+    else:
+        anchor_class = None
+        anchor_count = None
+        cap = None
+
+    def _tier(row: dict[str, Any]) -> int:
+        if row.get("synthetic", False):
+            return 2
+        if row.get("augmented", False):
+            return 1
+        return 0
+
+    def _round_robin_sources(items: list[dict[str, Any]], tag: str) -> list[dict[str, Any]]:
+        buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for item in items:
+            buckets[str(item["source"])].append(item)
+        src_keys = sorted(
+            buckets, key=lambda s: digest(f"{seed}:{tag}:src:{s}".encode())
+        )
+        for s in src_keys:
+            buckets[s].sort(
+                key=lambda r: (
+                    min(
+                        (raw_counts[NAMES[int(c)]] for c in set(r["classes"])),
+                        default=0,
+                    ),
+                    digest(f"{seed}:{tag}:img:{r['image']}".encode()),
+                )
+            )
+        ordered: list[dict[str, Any]] = []
+        idx = 0
+        while True:
+            progressed = False
+            for s in src_keys:
+                if idx < len(buckets[s]):
+                    ordered.append(buckets[s][idx])
+                    progressed = True
+            if not progressed:
+                break
+            idx += 1
+        return ordered
+
+    if cap is None:
+        selected = list(eligible)
+    else:
+        positives = [r for r in eligible if r["classes"]]
+        normals = [r for r in eligible if not r["classes"]]
+        ordered_pos: list[dict[str, Any]] = []
+        for tier_id in (0, 1, 2):
+            tier_rows = [r for r in positives if _tier(r) == tier_id]
+            ordered_pos.extend(_round_robin_sources(tier_rows, f"pos_t{tier_id}"))
+        ordered_norm: list[dict[str, Any]] = []
+        for tier_id in (0, 1):
+            tier_rows = [r for r in normals if _tier(r) == tier_id]
+            ordered_norm.extend(_round_robin_sources(tier_rows, f"norm_t{tier_id}"))
+
+        kept_counts: Counter[str] = Counter()
+        accepted_images: set[str] = set()
+        for r in ordered_pos:
+            row_classes = {NAMES[int(c)] for c in set(r["classes"])}
+            if all(kept_counts[cls_name] + 1 <= cap for cls_name in row_classes):
+                accepted_images.add(r["image"])
+                for cls_name in row_classes:
+                    kept_counts[cls_name] += 1
+        kept_normals = 0
+        for r in ordered_norm:
+            if kept_normals + 1 <= cap:
+                accepted_images.add(r["image"])
+                kept_normals += 1
+        selected = [r for r in eligible if r["image"] in accepted_images]
+
+    selected_counts = Counter(
+        NAMES[int(c)] for r in selected for c in set(r["classes"])
+    )
+    selected_normals = sum(not r["classes"] for r in selected)
+    summary = {
+        "priority_classes": list(priority_classes),
+        "secondary_classes": list(SECONDARY_CLASSES),
+        "empty_priority_classes": empty_priority,
+        "anchor_priority_class": anchor_class,
+        "anchor_priority_count": anchor_count,
+        "max_class_multiple": max_class_multiple,
+        "cap_per_class": cap,
+        "weak_full_image_excluded": weak_excluded,
+        "classification_only_excluded": cls_only_excluded,
+        "eligible_before_cap": len(eligible),
+        "capped_out_images": len(eligible) - len(selected),
+        "selected_detector_train_images": len(selected),
+        "raw_class_image_counts": {
+            **{name: raw_counts.get(name, 0) for name in NAMES},
+            "normal": raw_normals,
+        },
+        "selected_class_image_counts": {
+            **{name: selected_counts.get(name, 0) for name in NAMES},
+            "normal": selected_normals,
+        },
+    }
+    return selected, summary
+
+
+def write_detector_train_lists(
+    rows: list[dict[str, Any]],
+    out: Path,
+    *,
+    seed: int = 42,
+    max_class_multiple: float | None = DEFAULT_MAX_CLASS_MULTIPLE,
+    priority_classes: tuple[str, ...] = PRIORITY_CLASSES,
+) -> dict[str, Any]:
+    """Write weak-free, class-balanced detector_train.txt and real_train.txt."""
+    selected, summary = select_detector_train(
+        rows,
+        seed=seed,
+        max_class_multiple=max_class_multiple,
+        priority_classes=priority_classes,
+    )
+    (out / "detector_train.txt").write_text(
+        "".join("./" + r["image"] + "\n" for r in selected),
+        encoding="utf-8",
+    )
+    real_rows = [r for r in rows if not r.get("synthetic", False)]
+    selected_real, real_summary = select_detector_train(
+        real_rows,
+        seed=seed,
+        max_class_multiple=max_class_multiple,
+        priority_classes=priority_classes,
+    )
+    (out / "real_train.txt").write_text(
+        "".join("./" + r["image"] + "\n" for r in selected_real),
+        encoding="utf-8",
+    )
+    summary["real_only_selection"] = {
+        "selected_images": len(selected_real),
+        "cap_per_class": real_summary["cap_per_class"],
+        "selected_class_image_counts": real_summary["selected_class_image_counts"],
+    }
+    write_json(out / "detector-train-balance.json", summary)
+    return summary
+
+
 def require_real_only_output(out: Path) -> None:
     """Prevent a base rebuild from silently orphaning synthetic derivatives."""
     if (out / "synthetic-config.json").exists():
@@ -843,7 +1292,15 @@ def require_real_only_output(out: Path) -> None:
 
 
 def build(
-    raw: Path, out: Path, seed: int = 42, workers: int = 8, resume: bool = False
+    raw: Path,
+    out: Path,
+    seed: int = 42,
+    workers: int = 8,
+    resume: bool = False,
+    mvtec_overrides: dict[str, str | None] | None = None,
+    source_registry: dict[str, dict[str, Any]] | None = None,
+    max_class_multiple: float | None = DEFAULT_MAX_CLASS_MULTIPLE,
+    priority_classes: tuple[str, ...] = PRIORITY_CLASSES,
 ) -> None:
     """Audit, split, transform and emit data; existing unrelated output is refused."""
     cv2.setNumThreads(1)
@@ -851,14 +1308,24 @@ def build(
     require_real_only_output(out)
     if raw == out or raw in out.parents or out in raw.parents:
         raise ValueError("Raw/output paths must be disjoint")
+    mvtec_map = resolve_mvtec_taxonomy(mvtec_overrides)
+    active_registry = resolve_source_registry(source_registry)
+    if max_class_multiple is not None and (
+        not math.isfinite(max_class_multiple) or max_class_multiple <= 0
+    ):
+        raise ValueError("max_class_multiple must be positive finite or None")
     marker = out / "build-config.json"
     config = {
-        "schema": 1,
+        "schema": 3,
         "raw": str(raw),
         "seed": seed,
         "size": 640,
         "names": NAMES,
+        "sources": list(active_registry),
         "aitex_tiling": AITEX_TILING,
+        "mvtec_taxonomy": mvtec_map,
+        "priority_classes": list(priority_classes),
+        "max_class_multiple": max_class_multiple,
     }
     if (
         out.exists()
@@ -872,7 +1339,9 @@ def build(
         raise ValueError(
             "Output is nonempty. Only --resume with matching build-config is allowed."
         )
-    records = scan_sources(raw)
+    records = scan_sources(
+        raw, mvtec_overrides=mvtec_overrides, source_registry=active_registry
+    )
     print(f"Decoding and hashing {len(records)} originals before splitting", flush=True)
     inspected = []
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -882,17 +1351,23 @@ def build(
                 print(f"Audited {i}/{len(records)}", flush=True)
     records = inspected
     leakage = assign_splits(records, seed)
-    # Image-level class frequencies, exclusively training data, determine copies.
+    # Image-level localized detector frequencies in train determine copies; weak
+    # full-image sources (rmshashi) are retained unaugmented for classification.
     frequency = Counter(
         c
         for r in records
-        if r["track"] == "multiclass" and r["split"] == "train"
+        if r["track"] == "multiclass"
+        and r["split"] == "train"
+        and r["annotation_kind"] not in ("weak_full_image", "classification_only")
         for c in set(r["classes"])
     )
     target = max(frequency.values(), default=1)
     for r in records:
         r["augmentations"] = 0
-        if r["split"] == "train" and r["annotation_kind"] != "classification_only":
+        if r["split"] == "train" and r["annotation_kind"] not in (
+            "classification_only",
+            "weak_full_image",
+        ):
             if r["track"] == "anomaly":
                 # Normal autoencoder examples only; retain all original binary data.
                 r["augmentations"] = 1 if r["class_name"] == "normal" else 0
@@ -901,6 +1376,7 @@ def build(
                     [
                         min(3, math.ceil(target / frequency[c]))
                         for c in set(r["classes"])
+                        if frequency[c] > 0
                     ]
                     or [1]
                 )
@@ -915,12 +1391,13 @@ def build(
     with (out / "source-manifest.jsonl").open("w", encoding="utf-8") as file:
         for r in records:
             file.write(json.dumps(r) + "\n")
+    observed_sources = sorted({r["source"] for r in records})
     write_json(
         out / "audit.json",
         {
             "sources": {
                 s: dict(Counter(r["class_name"] for r in records if r["source"] == s))
-                for s in SOURCES
+                for s in observed_sources
             },
             "input_images": len(records),
             "leakage": leakage,
@@ -929,6 +1406,7 @@ def build(
         },
     )
     print("Input audit saved; conversion begins", flush=True)
+    all_rows: list[dict[str, Any]] = []
     with (
         (out / "manifest.jsonl").open("w", encoding="utf-8") as file,
         ThreadPoolExecutor(max_workers=workers) as pool,
@@ -938,12 +1416,20 @@ def build(
         ):
             for row in rows:
                 file.write(json.dumps(row) + "\n")
+                all_rows.append(row)
             if i % 2500 == 0:
                 print(f"Converted {i}/{len(records)} source images", flush=True)
+    write_detector_train_lists(
+        all_rows,
+        out,
+        seed=seed,
+        max_class_multiple=max_class_multiple,
+        priority_classes=priority_classes,
+    )
     for prefix, names in (("", NAMES), ("anomaly", ["defective"])):
         yaml_data = {
             "path": (out / prefix).as_posix(),
-            "train": "images/train",
+            "train": "detector_train.txt" if prefix == "" else "images/train",
             "val": "images/val",
             "test": "images/test",
             "names": dict(enumerate(names)),
@@ -1004,12 +1490,14 @@ def sanity_images(rows: list[dict], out: Path, seed: int) -> None:
     """Draw five actual saved originals per source for human visual review."""
     target = out / "_sanity_check"
     target.mkdir(exist_ok=True)
-    for source in SOURCES:
+    for source in sorted({r["source"] for r in rows}):
         candidates = [
             r
             for r in rows
             if r["source"] == source and not r["augmented"] and r["classes"]
         ]
+        if not candidates:
+            continue
         chosen = random.Random(f"sanity:{seed}:{source}").sample(
             candidates, min(5, len(candidates))
         )
@@ -1069,12 +1557,18 @@ def verify(out: Path, workers: int = 8) -> dict:
         from synthetic_defects import verify_synthetic_rows
 
         verify_synthetic_rows(rows, out)
+    excluded_ids = {
+        r["id"] for r in original_inputs if r.get("detector_excluded", False)
+    }
+    if any(r["parent_id"] in excluded_ids for r in rows):
+        raise ValueError("Excluded source sample leaked into detector manifest")
     actual_originals = Counter(
         r.get("tile_id", r["parent_id"]) for r in rows if not r["augmented"]
     )
     expected_originals = Counter(
         identity
         for r in original_inputs
+        if not r.get("detector_excluded", False)
         for identity in (
             [t["id"] for t in r["aitex_tiles"]] if "aitex_tiles" in r else [r["id"]]
         )
@@ -1172,9 +1666,30 @@ def verify(out: Path, workers: int = 8) -> dict:
                 if r["track"] == "multiclass" and r["split"] == split:
                     file.write(json.dumps(r) + "\n")
     config = json.loads((out / "build-config.json").read_text())
+    balance_summary = write_detector_train_lists(
+        rows,
+        out,
+        seed=config["seed"],
+        max_class_multiple=config.get("max_class_multiple", DEFAULT_MAX_CLASS_MULTIPLE),
+        priority_classes=tuple(config.get("priority_classes", PRIORITY_CLASSES)),
+    )
+    det_paths = {
+        line.strip().removeprefix("./")
+        for line in (out / "detector_train.txt").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    }
+    by_img = {r["image"]: r for r in rows}
+    if not det_paths or not any(by_img[p]["classes"] for p in det_paths):
+        raise ValueError("detector_train.txt has zero positive localized defect images")
+    if any(
+        by_img[p]["annotation_kind"] in ("weak_full_image", "classification_only")
+        for p in det_paths
+    ):
+        raise ValueError("Weak or classification-only row leaked into detector_train.txt")
     sanity_images(rows, out, config["seed"])
     report = {
         "output_images": len(rows),
+        "detector_train_balance": balance_summary,
         "counts": counts,
         "box_counts": boxes,
         "source_counts": source_counts,
@@ -1192,6 +1707,11 @@ def verify(out: Path, workers: int = 8) -> dict:
             r["raw"]
             for r in original_inputs
             if r["annotation_kind"] == "classification_only"
+        ],
+        "detector_excluded_sources": [
+            {"raw": r["raw"], "raw_label": r["raw_label"]}
+            for r in original_inputs
+            if r.get("detector_excluded", False)
         ],
         "geometry_metrics": metrics,
         "geometry_by_source": source_geometry,
@@ -1382,7 +1902,7 @@ def refresh_semantic(out: Path) -> None:
     config = json.loads((out / "build-config.json").read_text())
     replacements = {}
     for i, old in enumerate(sources):
-        if old["track"] != "multiclass":
+        if old["track"] != "multiclass" or old.get("detector_excluded", False):
             continue
         new = inspect_record(old)
         if old["pixel_sha256"] != new["pixel_sha256"]:
@@ -1414,6 +1934,18 @@ def refresh_semantic(out: Path) -> None:
     )
 
 
+def parse_mvtec_cli_overrides(pairs: list[str]) -> dict[str, str | None]:
+    """Parse --mvtec-map SUBTYPE=CLASS|exclude CLI entries."""
+    overrides: dict[str, str | None] = {}
+    for item in pairs:
+        if "=" not in item:
+            raise ValueError(f"Expected SUBTYPE=CLASS|exclude, got '{item}'")
+        subtype, target = (part.strip() for part in item.split("=", 1))
+        overrides[subtype] = None if target in ("exclude", "none", "") else target
+    resolve_mvtec_taxonomy(overrides)
+    return overrides
+
+
 def main() -> None:
     """CLI entry point; verification can rerun independently of conversion."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -1425,6 +1957,22 @@ def main() -> None:
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--refresh-semantic", action="store_true")
     parser.add_argument("--rebuild-aitex", action="store_true")
+    parser.add_argument(
+        "--mvtec-map",
+        action="append",
+        default=[],
+        metavar="SUBTYPE=CLASS",
+        help=(
+            "Override MVTec subtype mapping (e.g. cut=edge_damage, bent=weave_error, "
+            f"broken=exclude). Configurable subtypes: {', '.join(MVTEC_CONFIGURABLE_SUBTYPES)}."
+        ),
+    )
+    parser.add_argument(
+        "--extra-sources",
+        type=Path,
+        default=None,
+        help="Optional JSON file mapping new source IDs to declarative SOURCE_REGISTRY specs.",
+    )
     args = parser.parse_args()
     if args.rebuild_aitex:
         rebuild_aitex(args.output.resolve())
@@ -1433,7 +1981,24 @@ def main() -> None:
     elif args.verify:
         verify(args.output.resolve(), args.workers)
     else:
-        build(args.raw, args.output, args.seed, args.workers, args.resume)
+        overrides = parse_mvtec_cli_overrides(args.mvtec_map) or None
+        registry = None
+        if args.extra_sources is not None:
+            extra = json.loads(args.extra_sources.read_text(encoding="utf-8"))
+            if not isinstance(extra, dict):
+                raise TypeError(
+                    "--extra-sources JSON must be a mapping of source specs"
+                )
+            registry = {**SOURCE_REGISTRY, **extra}
+        build(
+            args.raw,
+            args.output,
+            args.seed,
+            args.workers,
+            args.resume,
+            mvtec_overrides=overrides,
+            source_registry=registry,
+        )
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "FabriX-QA · Fabric Intelligence Workspace",
   description:
-    "ASTM D5430-13 AI fabric defect detection, digital roll grading, yield analytics, and loom maintenance portal.",
+    "ASTM D5430-13 AI fabric defect detection, digital roll grading, and loom maintenance portal.",
 };
 
 interface RootLayoutProps {

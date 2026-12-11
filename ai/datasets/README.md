@@ -1,6 +1,6 @@
 # FabriX-QA dataset manifest
 
-Dataset prepared 2026-09-05 on features/zarwan; edge revision verified 2026-09-12 and supplied v2 prototype adopted 2026-09-13. Counts describe local copies, not advertised sizes. Raw and processed payloads are Git-ignored. V1 is historical; v2 checkpoint/report and actual image/file-video inference evidence are documented in `ai/models/README.md`. Exact Colab training-data lineage still needs run metadata. The real-data baseline is documented separately from the explicitly tagged synthetic training extension below.
+Dataset prepared 2026-09-05 on features/zarwan; edge revision verified 2026-09-12, supplied v2 prototype adopted 2026-09-13, and **v3 preprocessing/audit pipeline updates implemented 2026-12-01** (existing `processed/` payload left untouched until rebuilt into a fresh v3 directory). Counts in the historical baseline tables below describe the pre-v3 `processed/` build; v3 taxonomy, source-registry, cross-source audit, weak-label exclusion, and class-balance cap rules are documented in the v3 preparation section below. Raw and processed payloads are Git-ignored. V1 is historical; v2 checkpoint/report and actual image/file-video inference evidence are documented in `ai/models/README.md`. Exact Colab training-data lineage still needs run metadata, and **no accuracy improvement is claimed** from the v3 code preparation alone.
 
 ## Source inventory (before conversion)
 
@@ -21,6 +21,7 @@ All five folders are extracted and non-empty. Other MVTec categories are exclude
 - TILDA: <https://www.kaggle.com/datasets/angelolmg/tilda-400>, original resource <https://lmb.informatik.uni-freiburg.de/resources/datasets/tilda.en.html>. **Resolved via documented dataset research:** subset publisher defines IDs 0 hole, 1 foreign object/contamination, 2 oil stain, 3 thread-related defect. The publisher acknowledges semantic interpretation of original error codes; this is not claimed to be an authoritative original German class dictionary. Actual boxes: ID0=112, ID1=126, ID2=122, ID3=154; 100 images per ID. Earlier publisher counts differ. This is the full-image version, not tilda-400-64x64-patches.
 - ZJU: bundled README, statistic.csv, XML/JSON; <http://www.qaas.zju.edu.cn/zju-leaper/> and <https://github.com/nico-zck/ZJU-Leaper-Dataset/tree/master/dataset_api>. 19 patterns and 5 groups; binary labels only.
 - MVTec: bundled carpet/grid readme/license files; <https://www.mvtec.com/company/research/datasets/mvtec-ad>. Cite Bergmann et al., *A Comprehensive Real-World Dataset for Unsupervised Anomaly Detection*, CVPR 2019.
+- Planned v3 stain source (not yet downloaded): Kaggle **Fabric Stain Dataset** (`priemshpathirana`), <https://www.kaggle.com/datasets/priemshpathirana/fabric-stain-dataset>, license **CC0: Public Domain** (planned folder mapping: `stains -> stain`, `defect-free -> normal`). Because this dataset has **not been downloaded** under `ai/datasets/raw` yet, its on-disk folder layout was not guessed and `SOURCE_REGISTRY` (`folder_classes` / `yolo_boxes`) has only been verified against stand-in fixtures.
 
 rmshashi, AITEX and TILDA have no bundled license: documented gap, academic/FYP preprocessing authorized by Zarwan based on prior vetting. Kaggle links are attribution references; exact download versions are not independently recorded. TILDA's publisher and bundled ZJU/MVTec licenses state CC BY-NC-SA 4.0; ZJU also states academic use/citation. This does not establish commercial deployment rights.
 
@@ -47,7 +48,16 @@ The names above are researched; the broad merges are project decisions. Yarn irr
 
 TILDA maps 0->hole, 1->foreign_object, 2->stain, 3->weave_error. **Stain has 100 TILDA source images**, correcting the earlier assumption of zero coverage. rmshashi hole and captured/Hole merge into hole; horizontal, verticle (normalized source label vertical), captured/Lines merge into weave_error, per explicit user rules. Image-level labels become **weak full-image boxes** that do not establish true boundaries. Captured/top-level samples may overlap; duplicate grouping cannot prove all near-duplicates are absent.
 
-MVTec carpet/grid defects map to pattern_break as the requested texture-anomaly proxy, with original subtypes retained. This coarse project mapping does not assert that cuts, metal and glue are the same physical defect. Carpet: color19, cut17, hole17, metal_contamination17, thread19; grid: bent12, broken12, glue11, metal_contamination11, thread11. Normal total 593.
+MVTec carpet/grid taxonomy (**updated 2026-12-01 for v3** in `MVTEC_TAXONOMY`): in the pre-v3 build (`processed/`), all carpet/grid defect subtypes were mapped coarsely to `pattern_break`. Starting in v3 (`build_dataset.py`), subtypes map to their physical defect classes while preserving `raw_label` (e.g. `carpet/cut`, `grid/thread`):
+- `good -> normal`
+- `thread -> weave_error`
+- `hole -> hole`
+- `metal_contamination -> foreign_object`
+- `glue -> foreign_object`
+- `color -> stain`
+- `cut`, `bent`, `broken` -> **configurable via `--mvtec-map SUBTYPE=CLASS|exclude`**, defaulting to `exclude` (`detector_excluded: true`: kept in `source-manifest.jsonl`, excluded from detector image/label outputs).
+
+**Consequence for `pattern_break`:** After this MVTec remap, **`pattern_break` has zero real samples** across the five local raw datasets until a genuine printed-pattern defect source is registered via `SOURCE_REGISTRY` / `--extra-sources`. Carpet raw counts: color 19, cut 17, hole 17, metal_contamination 17, thread 19; grid raw counts: bent 12, broken 12, glue 11, metal_contamination 11, thread 11; normal total 593.
 
 **Native ZJU examples remain excluded from multiclass detector/classifier training.** Its separate anomaly track retains binary status and localization. The explicitly authorized exception is a tagged synthetic derivative: normal, original ZJU training backgrounds can receive procedural defects with known insertion labels. No semantic defect type is inferred from ZJU's binary annotation. Future normal-only autoencoder training must still use its normal-training manifest, not all images in anomaly/images/train or the synthetic derivatives.
 
@@ -356,13 +366,16 @@ run artifacts or final-test scores. Infinite box loss was reported at epochs
 20, 28, 31, 35 and 38–43. Do not treat v1's Drive best.pt as the final model;
 preserve it as historical evidence and supersede it only after a validated v2 run.
 
-The repo notebook now consistently defines/uses `DATASET_ZIP_PATH`, including
-extraction and run metadata, matching the user's manual Colab correction. It
-labels future runs v2; the supplied prototype is now adopted, but **every-epoch
-GPU loss stability is not independently verified**. For another run, re-upload the
-revised dataset ZIP and use a fresh extraction. AMP/optimizer settings were not
-changed speculatively. Logs and a failing-batch/runtime reproduction are needed
-before claiming the infinite-loss issue is fixed.
+The repo notebook (`ai/training/colab_train_yolo.ipynb`) now consistently defines/uses
+`DATASET_ZIP_PATH` and has been updated (2026-12-01) to a **baseline v3 candidate**:
+it labels new runs `baseline_v3_...`, updates dataset-as-of metadata to `2026-12-01`,
+supports v3 `train: detector_train.txt` (enforcing zero `weak_full_image` rows),
+verifies that `run_metadata.json`, `results.csv`, `args.yaml`, and `pip-freeze.txt`
+are saved to `RUN_DIR` on Google Drive and prints their exact Drive paths at the
+end, and keeps AMP (`amp=True`) and `AdamW` optimizer settings unchanged. The
+supplied v2 prototype remains the active local checkpoint until a fresh v3 dataset
+ZIP is built and trained; **every-epoch GPU loss stability is still not
+independently verified** without archived Colab logs.
 
 ## Disclosed synthetic defect augmentation
 
@@ -564,12 +577,23 @@ builder and source-refresh commands likewise refuse rebuilding underneath an
 existing synthetic layer. Prior manifests are recoverably backed up under
 ignored `_synthetic_stage_*/previous/`.
 
-The standard `data.yaml` sees real plus synthetic images under `images/train`.
-`real_train.txt` enables the non-synthetic baseline;
-`strong_train.txt` remains real-only and also excludes weak rmshashi labels;
+The standard `data.yaml` in a v3 build sets `train: detector_train.txt` (rather than raw `images/train`), which excludes `rmshashi` `weak_full_image` rows and `classification_only` rows and enforces class-balance caps (`--max-class-multiple`, default `2.0`). `real_train.txt` enables the non-synthetic weak-free baseline;
+`strong_train.txt` remains real-only and also excludes weak rmshashi labels without class-cap subsampling;
 `synthetic_train.txt` lists only procedural examples. The classifier train
-manifest includes synthetic flags. Val/test lists and images are not augmented
+manifest (`classification_{train,val,test}.jsonl`) retains `rmshashi` rows and includes synthetic flags. Val/test lists and images are not augmented
 or changed. Compare a fixed real-only baseline against real-plus-synthetic
 training on the **same real held-out sets**, report per-class metrics and
 independent source counts, and disclose appearance/domain bias. No performance
 benefit has yet been measured.
+
+## 2026-12-01 — v3 pipeline preparation (Tasks 1–5, not yet rebuilt on full raw corpus)
+
+The existing `ai/datasets/processed/` directory still reflects the 2026-09-12 build above and was intentionally not modified. When rebuilding into a fresh output directory (for example `--output ai/datasets/processed_v3`), the updated preprocessing and evaluation pipeline enforces:
+
+1. **Offline confusion matrix & per-source evaluation (`ai/evaluation/confusion_matrix.py`):** Evaluates a checkpoint on `val` (and `test` only with `--include-test`; `train` is refused) without writing `.cache` files into the dataset tree. Writes `<split>_metrics.json` and `<split>_confusion_matrix.png` into ignored `artifacts/`, including overall and per-source (`manifest.jsonl`) `(K+1)×(K+1)` confusion matrices, operating-point P/R/F1, and 101-point `AP50`/`AP50-95`. (Note: running against the legacy `ai/datasets/processed/` `val` split hit OS `PermissionError` on 31 legacy AITEX tiles from an earlier user SID; rebuild into `processed_v3` for full clean read access.)
+2. **Refined MVTec subtype taxonomy (`MVTEC_TAXONOMY`, `--mvtec-map`):** Remaps `carpet`/`grid` `thread -> weave_error`, `hole -> hole`, `metal_contamination`/`glue -> foreign_object`, `color -> stain`, and excludes `cut`, `bent`, and `broken` from the detector by default while retaining them in `source-manifest.jsonl` (`detector_excluded: true`). **`pattern_break` consequently has zero real samples** until a printed-pattern source is added.
+3. **Config-driven source registration (`SOURCE_REGISTRY`, `--extra-sources`):** Sources register declaratively through `folder_classes`, `yolo_boxes` (optional masks), `aitex_masks`, `zju_xml`, or `mvtec_subtypes`. New datasets (such as the CC0 Kaggle **Fabric Stain Dataset** by `priemshpathirana`) can be added via JSON config once downloaded and inspected. Because that dataset has **not been downloaded yet**, the generic adapters have only been verified against stand-in unit-test fixtures.
+4. **Cross-source duplicate & diversity audit (`ai/preprocessing/audit_sources.py`):** Audits `source-manifest.jsonl` for per-source/per-class counts, global exact `pixel_sha256` duplicates across all sources (collapsing cross-source copied pixel hashes so copies do not count as independent sources), zero-source and single-source classes, and exits non-zero (`SourceDiversityError`) when any audited class has fewer than `--min-sources` (default `2`) independent sources.
+5. **Weak-box exclusion & class-balance caps (`detector_train.txt`, `detector-train-balance.json`):** `rmshashi` `weak_full_image` rows are excluded from `detector_train.txt` and `real_train.txt` (kept in `classification_*.jsonl`). Priority classes (`hole`, `stain`, `weave_error`, `pattern_break`) and secondary classes (`foreign_object`, `crease`, `edge_damage`) are capped in `detector_train.txt` to `ceil(min_populated_priority * max_class_multiple)` (default `2.0`), preferring real unaugmented originals first and interleaving round-robin across sources. `synthetic_defects.py` and `verify_ultralytics.py` preserve these invariants.
+
+Verified with 28 offline unit tests (`1` in `ai/evaluation/test_confusion_matrix.py` + `27` in `ai/preprocessing/test_*.py`), Ruff, and Black. No v3 dataset rebuild, model retraining, or accuracy improvement has been executed yet.
