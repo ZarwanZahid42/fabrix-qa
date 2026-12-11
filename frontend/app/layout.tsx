@@ -1,12 +1,15 @@
-// Purpose: provide the minimum root layout required by the Next.js App Router scaffold.
+// Purpose: provide root layout with JWT AuthProvider, WorkspaceProvider, and 3-role RBAC AuthRouteGate.
 
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
+import { WorkspaceProvider } from "../components/WorkspaceProvider";
+import { AuthProvider, AuthRouteGate } from "../lib/auth";
 import "./globals.css";
 
 export const metadata: Metadata = {
   title: "FabriX-QA · Fabric Intelligence Workspace",
-  description: "AI-powered fabric defect detection and quality grading.",
+  description:
+    "ASTM D5430-13 AI fabric defect detection, digital roll grading, and loom maintenance portal.",
 };
 
 interface RootLayoutProps {
@@ -16,7 +19,13 @@ interface RootLayoutProps {
 export default function RootLayout({ children }: RootLayoutProps) {
   return (
     <html lang="en" data-theme="light">
-      <body>{children}</body>
+      <body>
+        <AuthProvider>
+          <WorkspaceProvider>
+            <AuthRouteGate>{children}</AuthRouteGate>
+          </WorkspaceProvider>
+        </AuthProvider>
+      </body>
     </html>
   );
 }

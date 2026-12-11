@@ -25,13 +25,16 @@ Set-Location 'C:\FabriX-QA FYP\frontend'
 npm run dev -- --hostname 127.0.0.1 --port 3000
 ```
 
-Open `http://localhost:3000`. Select a file (previewing its thumbnail and dimensions),
-press **Analyze sample**, wait for CPU inference across the 3-step checklist, then
-inspect `Boxes`, `Heatmap` (spatial density overlay from active boxes), `Original`,
-and `Zoom 1.5x` views, dismiss/undo false-positive defect pills to recalculate the
-provisional `demo-v1` grade live, toggle **Approve Grade**, **Export Summary**, or
-restore earlier checks from the **Recent Session Checks** strip (`1`, `2`, `3`, `Z`
-shortcuts, plus top-right Light/Dark theme switch).
+Open `http://localhost:3000`. Use the top-header `Role: Operator | Manager` switch
+to test RBAC locks, upload one fabric swatch or multiple roll frame images (using
+`+ Add more` and the **Roll Batch Thumbnail Strip**), optionally register a clean
+swatch via **Set as Golden Baseline** (as Manager) or select **Standard / Export Strict**,
+press **Analyze sample →** or **Analyze Roll (N Images) →**, review
+`Boxes` / `Heatmap` / `Preprocessed` / `Original` / `Zoom 1.5x` (shortcuts `1`/`2`/`3`/`Z`),
+inspect honey-amber **Needs Review** pills and dismiss false positives per frame live,
+check the combined **ASTM 4-POINT GRADE** density and `X% Clean Yield (clean/total Frames)`,
+**SPATIAL DEFECT MAP** cross-frame track-alignment guide, and click **Export Certificate**
+to download the official Roll Quality Certificate from `POST /report/certificate`.
 Health: `http://localhost:8000/health`; interactive contract: `/docs` on that server.
 
 Verified local examples:
@@ -87,53 +90,38 @@ frame dimensions/FPS. The shared CLI also retains AVI/MJPG and MP4/mp4v support.
 Limits: 25 MiB per upload; PNG/JPEG images ≤16 MP; decodable MP4/AVI/MOV/WebM
 videos ≤30 seconds, ≤300 frames, ≤1920×1080 pixel budget; ≤5,000 video observations.
 Metadata is preflighted and frame/pixel caps are enforced while decoding.
-One process-local lock serializes requests with a bounded 15-second wait (`409`
-`"Analysis already in progress; wait and try again"` when exceeded). The
-synchronous FastAPI handler dispatches jobs over newline-delimited JSON
-(`stdin`/`stdout`) to one lazy persistent warm worker in `ai/venv` (3 startup
-attempts with short backoff, auto-restart on worker crash, 120-second per-job
-timeout killing/restarting hung workers, clean shutdown on app exit). Note that
-Windows `WinError 4551` (Application Control policy blocking native `.dll`/`.pyd`
-loads) is an OS-level block; keeping a warm worker reduces cold-import exposure
-without removing the OS policy itself. The browser aborts after 150 seconds.
-There is no external queue, database, additional HTTP service or Node.js API.
+One nonblocking process-local lock permits one analysis at a time (409 when busy).
+The synchronous FastAPI handler runs in its threadpool; a child process uses the
+AI environment, with a 120-second deadline. The browser aborts after 150 seconds.
+There is no queue, database, additional HTTP service or Node.js API.
 
-Expected errors: 409 analysis already in progress (after 15s wait); 413 oversized
-upload; 415 unsupported extension; 422 empty, corrupt or out-of-limit user media
-(`InputValidationError`); 503 missing AI runtime/checkpoint or persistent AI
-worker startup failure after 3 attempts (including possible `WinError 4551`,
-with `request_id`); 504 per-job timeout; 500 internal error with `request_id`
-logged server-side (inspect local `error.log`). Extension/content-type alone is
-not trusted: the worker must decode the file. Upload parsing/spooling occurs
-before the application limit; this is not production ingress hardening.
+Expected errors: 413 oversized upload; 415 unsupported extension; 422 empty,
+corrupt or out-of-limit media; 503 missing AI runtime/checkpoint; 504 timeout;
+500 unexpected worker failure (inspect local `error.log`). Extension/content-type
+alone is not trusted: the worker must decode the file. Upload parsing/spooling
+occurs before the application limit; this is not production ingress hardening.
 
-Artifacts are stored under ignored `artifacts/demo/{analysis_id}/`, including
-failed inputs/diagnostics. On FastAPI startup, `{analysis_id}` folders older
-than 24 hours are automatically pruned; there is still no result history UI or
-production archival policy. Do not use sensitive factory footage until
-authentication, retention and deployment hardening are implemented.
+Artifacts are retained under ignored `artifacts/demo/{analysis_id}/`, including
+failed inputs/diagnostics. There is no automatic retention/deletion policy or
+result history UI. Review disk use and manually remove only identified demo
+artifact directories when no longer needed. Do not use sensitive factory footage
+until authentication, retention and deployment hardening are implemented.
 
-## Provisional scoring — not an international four-point score
+## ASTM D5430-13 4-point grading & quality analytics (2026-12-02)
 
-The explicitly authorized placeholder policy is deterministic **demo-v1**:
+`backend/app/services/grading_engine.py` implements **ASTM D5430-13** physical size
+scoring using configurable `pixels_per_inch` (default `25.4`) and
+`fabric_width_inches` (default `60.0`):
 
-| Detection class | Points per observation |
-|---|---:|
-| weave_error, crease | 1 |
-| stain, foreign_object, pattern_break | 2 |
-| aitex_unmapped, tilda_unmapped | 3 |
-| hole, edge_damage | 4 |
+- **Non-hole defects (`max(width_in, height_in)`):** `<=3.0 in` = 1 pt; `>3.0–6.0 in` = 2 pts; `>6.0–9.0 in` = 3 pts; `>9.0 in` = 4 pts.
+- **Hole rule:** `<=1.0 in` = 2 pts; `>1.0 in` = 4 pts.
+- **Max 4 points per frame / 36-inch linear yard:** caps any single frame's contribution at `4` points (`capped_penalty_points`).
+- **100 sq. yds normalization:** `(capped_penalty_points * 3600) / (inspected_length_inches * fabric_width_inches)`.
+- **Buyer strictness presets:** `standard` (A `0–20`, B `21–40`, C `>40`) and `export_strict` (A `0–12`, B `13–28`, C `>28`).
+- **Additional backend endpoints:** `POST /analyze-roll` (`/api/analyze-roll`, accepting `1..24` uploaded `files` for multi-image roll aggregation with per-frame `preprocessed_image`, `heatmap_image`, `original_image`, `frame_grade`, `frame_points`, and `latency_ms`), `POST /recalculate-grade`, `GET/POST/PUT /grading/thresholds`, `GET/POST /baseline/golden` (OpenCV weave histogram + Laplacian variance + edge density), `POST /alerts/acknowledge`, and `POST /report/certificate` (also mounted under `/api/...`), with `X-User-Role` (`operator` default, `manager` required for privileged actions).
 
-Raw total bands: **A 0–4; B 5–9; C 10–19; D ≥20**. Confidence is certainty, not
-severity; boxes are not converted into physical dimensions. The two unmapped
-IDs remain untrained reserved buckets, not evidence-backed defect categories.
-Video scores count every frame observation, including the same defect repeatedly.
-Neither image nor video score is normalized by roll area. Zero observations gets
-A/0 for the unit-testable demo, **not a certificate of defect-free fabric**.
-
-Validated size-based four-point rules, buyer-approved grades, tracking/deduplication,
-physical calibration, yield loss, CNN/autoencoder fusion, heatmaps, live capture,
-JWT/RBAC, persistence, alerts and full dashboards remain unimplemented.
+Physical camera-rig calibration, video object tracking/deduplication, CNN/autoencoder
+fusion, JWT authentication, and PostgreSQL/MongoDB persistence remain future work.
 
 ## Verification
 
@@ -166,8 +154,8 @@ npm run build
 node --experimental-strip-types --test tests/analysis.test.mjs
 ```
 
-The last command runs six local contract, recalculation, spatial-map and export
-unit tests on the installed Node runtime, not a newly added CI step; Node can emit a non-failing module-type
+The last command is an additional local response-parser test on the installed
+Node runtime, not a newly added CI step; Node can emit a non-failing module-type
 inference notice for the imported TypeScript file. Stop the dev server before switching
 between production builds and interactive development if Next's generated files
 become stale. Existing protected-branch CI job names and settings are unchanged.

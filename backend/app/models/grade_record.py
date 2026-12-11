@@ -1,1 +1,5 @@
-# Purpose: reserve the fabric-roll grade model for a later grading task.
+"""Re-export InspectionRollORM for module structure compatibility."""
+
+from app.db.models import InspectionRollORM
+
+__all__ = ["InspectionRollORM"]

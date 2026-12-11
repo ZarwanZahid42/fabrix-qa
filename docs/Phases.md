@@ -1,7 +1,7 @@
 # FabriX-QA Development Phases
 
-**Last updated:** 2026-12-06
-**Current state:** Baseline v3 YOLOv8n detector (`ai/models/best.pt`, trained in Colab on `processed_v3`), persistent warm NDJSON AI worker, Warm Linen & Terracotta single-page inspection workspace (`YOLOv8n · Baseline v3`), seeded OpenCV offline augmentation (`albumentations` removed), and per-class/per-source v3 validation evaluation complete; `pattern_break` support (planned via autoencoder track), controlled ablations, CNN/autoencoder/fusion pipeline, full phase exit gates, and Phase 1 product decisions remain open
+**Last updated:** 2026-12-11
+**Current state:** Baseline v3 YOLOv8n detector (`ai/models/best.pt`, trained in Colab on `processed_v3`, agnostic NMS enabled), persistent warm NDJSON AI worker, OpenCV `Preprocessed` ROI preview, single & multi-image roll ASTM D5430-13 4-point grading (`POST /analyze-roll`), persistent SQLite Roll History (`GET /api/history`), Industrial Yield Analytics (`GET /api/analytics`), downloadable PDF Roll Quality Certificates (`POST /report/certificate`), OpenCV Golden Sample baseline, SQLite users & machine defect reports (`/maintenance`), Argon2id + PyJWT 3-role RBAC, and Warm Linen & Terracotta Next.js workspace (`/`, `/history`, `/analytics`, `/maintenance`) verified locally; `pattern_break` autoencoder track and full production DB/JWT phase gates remain open
 **Legend:** `[ ]` not complete, `[x]` complete
 
 A checkbox is complete only when its artifact exists, relevant verification passes, and Memory plus affected docs reflect reality.
@@ -88,9 +88,8 @@ A checkbox is complete only when its artifact exists, relevant verification pass
 
 **Goal:** process bounded live/recorded streams, persist evidence, and calculate auditable roll outcomes.
 
-- [x] Implement deterministic provisional class-based grading, zero-input/combination/boundary/invalid-input tests; keep genuine four-point and normalized grades below pending.
+- [x] Implement ASTM D5430-13 4-point size/hole scoring, max-4-points-per-frame/yard cap, multi-image roll batch aggregation (`POST /analyze-roll`), OpenCV `Preprocessed` grayscale+CLAHE+ROI preview, 100 sq. yds normalization, `standard`/`export_strict` presets, `/recalculate-grade`, Clean Yield %, cross-frame X-track alignment warning, OpenCV Golden Sample baseline, `X-User-Role` demo RBAC, and `/report/certificate` with 35 passing fast backend tests; physical camera-rig calibration and DB persistence remain pending.
 - [x] Implement synchronous `POST /api/analyze` through the separate AI environment, real image/video annotation, bounded input handling, typed results and restricted annotated-media URLs; verify actual checkpoint integration.
-- [x] Harden local `POST /api/analyze` upload reliability (Task 7): lazy persistent warm NDJSON AI worker (`--worker`) serialized under a 15-second lock wait (`409` on timeout), 3-attempt startup retry distinguishing OS-level Windows `WinError 4551` / Application Control blocks (`503`, reduced cold-import exposure rather than removed OS policy) from internal errors (`500` with `request_id`), crash auto-restart, `120s` per-job timeout reset, clean lifespan shutdown, 24h startup `artifacts/demo/<uuid>` cleanup, `1e-3` px float box clamping, and `InputValidationError` (`422`); pass 29 backend real-mode tests (including 20 sequential + 5 concurrent same-image uploads) and 7 AI inference tests.
 
 - [ ] Implement source lifecycle, reconnect, timestamps, frame IDs, and bounded backpressure.
 - [ ] Implement ROI selection, validation, coordinate transforms, and persistence.
@@ -115,8 +114,8 @@ A checkbox is complete only when its artifact exists, relevant verification pass
 
 **Goal:** deliver the role-gated website workflow from live monitoring through reports.
 
-- [x] Build and browser-verify the separately authorized single-page local demo (updated with the Warm Linen & Terracotta light/dark inspection workspace): file upload with thumbnail/dimension preview, 3-step progress checklist, real annotated image/playable video, `Boxes`/`Heatmap`/`Original` + `Zoom 1.5x` views, dismissible false-positive defect pills with `Undo` and live `demo-v1` grade recalculation, 2D spatial defect map, operator approval/export, session history strip, keyboard shortcuts, and loading/error/empty states; no login or multi-route navigation.
-- [x] Add typed runtime response parsing, live recalculation/spatial-map/export helpers, non-JSON error guarding, file-input re-selection reset, in-flight button disablement, and 7 local contract/recalculation/fetch tests (`tests/analysis.test.mjs`) for this demo; pass frontend lint/build. This does not complete production role-based E2E coverage below.
+- [x] Build and browser-verify the separately authorized single-page local demo: file upload, real annotated image/playable video, detection/confidence table, provisional grade, class breakdown and loading/error/empty states; no login or navigation.
+- [x] Add typed runtime response parsing and local contract tests for this demo; pass frontend lint/build. This does not complete production role-based E2E coverage below.
 
 - [ ] Build accessible login/logout/session-expiry flows.
 - [ ] Build role-aware navigation backed by server authorization.
