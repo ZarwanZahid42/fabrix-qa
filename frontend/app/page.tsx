@@ -21,22 +21,21 @@ import { useAuth } from "../lib/auth";
 import {
   API_BASE,
   LOOM_IDS,
-  MANAGER_REQUIRED_TOOLTIP,
   acknowledgeEscalationApi,
   analyzeFile,
   analyzeRollFiles,
   computeSpatialMapPoints,
+  decideRollStatusApi,
   formatCleanYieldFrames,
   formatDefectLabel,
   formatDensityAndYield,
   formatEdgeLatency,
   formatFrameLatencyBadge,
-  formatRoleLabel,
   getGradeBandsForPreset,
   recalculateAstmInspection,
   requestRecalculateGrade,
-  uploadGoldenBaseline,
   type Analysis,
+  type ApprovalStatus,
   type GradingPreset,
   type MediaDimensions,
 } from "../lib/analysis";
@@ -95,13 +94,9 @@ export default function HomePage() {
   const { shift } = useAuth();
 
   const {
-    role,
-    isManager,
     setBackendOnline,
     showDemoBanner,
     setShowDemoBanner,
-    goldenBaseline,
-    setGoldenBaseline,
     machineId,
     setMachineId,
     gradingPreset,
@@ -116,10 +111,8 @@ export default function HomePage() {
     setLatencyMs,
     dismissedIndices,
     setDismissedIndices,
-    approved,
-    setApproved,
-    approvedByRole,
-    setApprovedByRole,
+    approvalStatus,
+    setApprovalStatus,
     toastClosed,
     setToastClosed,
     viewMode,
@@ -146,9 +139,11 @@ export default function HomePage() {
   } = useWorkspace();
 
   const [isDragging, setIsDragging] = useState<boolean>(false);
-  const [savingBaseline, setSavingBaseline] = useState<boolean>(false);
   const [acknowledgingAlert, setAcknowledgingAlert] = useState<boolean>(false);
+  const [decisionLoading, setDecisionLoading] = useState<boolean>(false);
+  const [showExitConfirm, setShowExitConfirm] = useState<boolean>(false);
   const [busy, setBusy] = useState<boolean>(false);
+  const activeAnalyzeControllerRef = useRef<AbortController | null>(null);
 
   // Keyboard shortcuts: 1 Boxes, 2 Heatmap, 3 Preprocessed, 4 Original, Z Zoom
   useEffect(() => {
@@ -346,8 +341,7 @@ export default function HomePage() {
           SessionCheckItem,
           | "dismissedIndices"
           | "gradingPreset"
-          | "approved"
-          | "approvedByRole"
+          | "approvalStatus"
           | "toastClosed"
           | "frames"
         >
@@ -368,6 +362,7 @@ export default function HomePage() {
       if (!result) return;
       void requestRecalculateGrade(
         {
+          analysisId: result.analysis_id,
           detections: result.detections,
           dismissedIndices: nextDismissed,
           gradingPreset: nextPreset,
@@ -382,12 +377,11 @@ export default function HomePage() {
             result.media_type === "video" ? undefined : frameDimensionsList,
           mediaType: result.media_type,
         },
-        role,
       ).catch(() => {
         // Local synchronized ASTM engine already updated state immediately.
       });
     },
-    [result, primaryWidth, primaryHeight, frameDimensionsList, role],
+    [result, primaryWidth, primaryHeight, frameDimensionsList],
   );
 
   function openFilePicker() {
@@ -535,8 +529,7 @@ export default function HomePage() {
     setActiveSessionId(null);
     setAnalysisStage(0);
     setDismissedIndices([]);
-    setApproved(false);
-    setApprovedByRole(null);
+    setApprovalStatus("pending");
     setToastClosed(false);
 
     createdItems.forEach((item) => probeFrameMedia(item));
@@ -558,36 +551,7 @@ export default function HomePage() {
     }
   }
 
-  async function handleSetGoldenBaseline() {
-    const candidateFile = activeSelectedFrame?.file ?? null;
-    if (
-      !isManager ||
-      !candidateFile ||
-      !isImageFilename(candidateFile) ||
-      savingBaseline ||
-      busy
-    ) {
-      return;
-    }
-    setSavingBaseline(true);
-    setError("");
-    try {
-      const saved = await uploadGoldenBaseline(candidateFile, role);
-      setGoldenBaseline(saved);
-      setBackendOnline(true);
-    } catch (failure) {
-      setError(
-        failure instanceof Error
-          ? failure.message
-          : "Could not register Golden Sample baseline.",
-      );
-    } finally {
-      setSavingBaseline(false);
-    }
-  }
-
   function handlePresetChange(nextPreset: GradingPreset) {
-    if (nextPreset === "export_strict" && !isManager) return;
     setGradingPreset(nextPreset);
     if (result) {
       const nextCalc = recalculateAstmInspection(
@@ -608,13 +572,94 @@ export default function HomePage() {
         },
       );
       const resetToast = nextCalc.shouldShowEscalationToast ? false : toastClosed;
+      const nextStatus: ApprovalStatus =
+        nextCalc.grade === "A"
+          ? "approved"
+          : approvalStatus === "approved"
+            ? "pending"
+            : approvalStatus;
+      setApprovalStatus(nextStatus);
       setToastClosed(resetToast);
       syncSessionItem(activeSessionId, {
         gradingPreset: nextPreset,
+        approvalStatus: nextStatus,
         toastClosed: resetToast,
       });
       syncBackendRecalculation(dismissedIndices, nextPreset);
     }
+  }
+
+  function removeBatchFrame(localId: string) {
+    if (busy) return;
+    const removedIdx = selectedFrames.findIndex((f) => f.localId === localId);
+    if (removedIdx === -1) return;
+    const removedItem = selectedFrames[removedIdx];
+    const nextFrames = selectedFrames.filter((f) => f.localId !== localId);
+
+    const stillReferencedInSession = sessionChecks.some((check) =>
+      check.frames.some((f) => f.localId === localId),
+    );
+    if (!stillReferencedInSession) {
+      if (removedItem.originalUrl.startsWith("blob:")) {
+        URL.revokeObjectURL(removedItem.originalUrl);
+        objectUrlsRef.current.delete(removedItem.originalUrl);
+      }
+      if (
+        removedItem.thumbnailUrl &&
+        removedItem.thumbnailUrl.startsWith("blob:")
+      ) {
+        URL.revokeObjectURL(removedItem.thumbnailUrl);
+        objectUrlsRef.current.delete(removedItem.thumbnailUrl);
+      }
+    }
+
+    setSelectedFrames(nextFrames);
+    if (nextFrames.length === 0) {
+      setActiveFrameIndex(0);
+    } else if (activeFrameIndex >= nextFrames.length) {
+      setActiveFrameIndex(nextFrames.length - 1);
+    } else if (removedIdx < activeFrameIndex) {
+      setActiveFrameIndex(Math.max(0, activeFrameIndex - 1));
+    }
+
+    if (result) {
+      setResult(null);
+      setAnalysisStage(0);
+      setDismissedIndices([]);
+      setApprovalStatus("pending");
+      setToastClosed(false);
+      setActiveSessionId(null);
+    }
+    setError("");
+    setMediaError(false);
+    setFailedStage(null);
+  }
+
+  function executeExitInspection() {
+    if (activeAnalyzeControllerRef.current) {
+      activeAnalyzeControllerRef.current.abort();
+      activeAnalyzeControllerRef.current = null;
+    }
+    setBusy(false);
+    setShowExitConfirm(false);
+    setSelectedFrames([]);
+    setActiveFrameIndex(0);
+    setResult(null);
+    setLatencyMs(0);
+    setDismissedIndices([]);
+    setApprovalStatus("pending");
+    setToastClosed(false);
+    setAnalysisStage(0);
+    setFailedStage(null);
+    setError("");
+    setMediaError(false);
+    setShowAllPills(false);
+    setActiveSessionId(null);
+  }
+
+  function requestExitInspection() {
+    if (!busy && !result && selectedFrames.length === 0) return;
+    setShowExitConfirm(true);
   }
 
   async function analyze() {
@@ -625,8 +670,7 @@ export default function HomePage() {
     setMediaError(false);
     setFailedStage(null);
     setDismissedIndices([]);
-    setApproved(false);
-    setApprovedByRole(null);
+    setApprovalStatus("pending");
     setToastClosed(false);
     setShowAllPills(false);
     setAnalysisStage(1);
@@ -638,6 +682,7 @@ export default function HomePage() {
     }, 320);
 
     const controller = new AbortController();
+    activeAnalyzeControllerRef.current = controller;
     const timeout = window.setTimeout(() => controller.abort(), 180_000);
     const startedAt = performance.now();
 
@@ -651,14 +696,12 @@ export default function HomePage() {
             selectedFrames.map((item) => item.file),
             {
               signal: controller.signal,
-              role,
               gradingPreset,
               machineId,
             },
           )
         : await analyzeFile(selectedFrames[0].file, {
             signal: controller.signal,
-            role,
             gradingPreset,
             machineId,
           });
@@ -670,9 +713,6 @@ export default function HomePage() {
       setLatencyMs(elapsed);
       setResult(analysis);
       setActiveFrameIndex(0);
-      if (analysis.baseline_configured) {
-        setGoldenBaseline((prev) => ({ ...prev, configured: true }));
-      }
       if (viewMode === "preprocessed" && !analysis.preprocessed_image) {
         setViewMode("boxes");
       }
@@ -685,6 +725,11 @@ export default function HomePage() {
           ? `${analysis.roll_id ?? "Roll"} (${selectedFrames.length} Frames)`
           : selectedFrames[0].fileName;
 
+      const initialStatus: ApprovalStatus =
+        analysis.approval_status ??
+        (analysis.grade === "A" ? "approved" : "pending");
+      setApprovalStatus(initialStatus);
+
       const entry: SessionCheckItem = {
         id: analysis.analysis_id,
         checkNumber,
@@ -695,8 +740,7 @@ export default function HomePage() {
         gradingPreset,
         latencyMs: elapsed,
         dismissedIndices: [],
-        approved: false,
-        approvedByRole: null,
+        approvalStatus: initialStatus,
         toastClosed: false,
       };
       setSessionChecks((prev) => [...prev, entry]);
@@ -745,15 +789,19 @@ export default function HomePage() {
     const nextToastClosed = nextCalc.shouldShowEscalationToast
       ? toastClosed
       : false;
+    const nextStatus: ApprovalStatus =
+      nextCalc.grade === "A"
+        ? "approved"
+        : approvalStatus === "approved"
+          ? "pending"
+          : approvalStatus;
 
     setDismissedIndices(nextDismissed);
-    setApproved(false);
-    setApprovedByRole(null);
+    setApprovalStatus(nextStatus);
     setToastClosed(nextToastClosed);
     syncSessionItem(activeSessionId, {
       dismissedIndices: nextDismissed,
-      approved: false,
-      approvedByRole: null,
+      approvalStatus: nextStatus,
       toastClosed: nextToastClosed,
     });
     syncBackendRecalculation(nextDismissed, gradingPreset);
@@ -781,50 +829,65 @@ export default function HomePage() {
     const nextToastClosed = restoredCalc.shouldShowEscalationToast
       ? false
       : toastClosed;
+    const nextStatus: ApprovalStatus =
+      restoredCalc.grade === "A"
+        ? "approved"
+        : approvalStatus === "approved"
+          ? "pending"
+          : approvalStatus;
 
     setDismissedIndices([]);
-    setApproved(false);
-    setApprovedByRole(null);
+    setApprovalStatus(nextStatus);
     setToastClosed(nextToastClosed);
     syncSessionItem(activeSessionId, {
       dismissedIndices: [],
-      approved: false,
-      approvedByRole: null,
+      approvalStatus: nextStatus,
       toastClosed: nextToastClosed,
     });
     syncBackendRecalculation([], gradingPreset);
   }
 
-  function toggleApproveGrade() {
-    if (!result) return;
-    const nextApproved = !approved;
-    const nextRole = nextApproved ? role : null;
-    setApproved(nextApproved);
-    setApprovedByRole(nextRole);
-    syncSessionItem(activeSessionId, {
-      approved: nextApproved,
-      approvedByRole: nextRole,
-    });
+  async function handleRollDecision(decision: "approved" | "declined") {
+    if (!result || decisionLoading) return;
+    setDecisionLoading(true);
+    setError("");
+    try {
+      const updated = await decideRollStatusApi(result.analysis_id, decision);
+      const nextStatus: ApprovalStatus =
+        updated.approval_status ?? decision;
+      setApprovalStatus(nextStatus);
+      setResult((prev) =>
+        prev ? { ...prev, approval_status: nextStatus } : prev,
+      );
+      syncSessionItem(activeSessionId, {
+        approvalStatus: nextStatus,
+      });
+    } catch (failure) {
+      setError(
+        failure instanceof Error
+          ? failure.message
+          : "Could not save roll decision.",
+      );
+    } finally {
+      setDecisionLoading(false);
+    }
   }
 
   async function handleAcknowledgeEscalation() {
-    if (!result || !isManager || acknowledgingAlert) return;
+    if (!result || acknowledgingAlert) return;
     setAcknowledgingAlert(true);
     try {
-      await acknowledgeEscalationApi(
-        {
-          analysisId: result.analysis_id,
-          rollId: result.roll_id,
-          pointsPer100SqYds: recalculated.pointsPer100SqYds,
-          actionTaken:
-            recalculated.isGradeEscalated && recalculated.trackAlignmentWarning
-              ? "Acknowledged Grade-C threshold and repeated track alignment warning"
-              : recalculated.trackAlignmentWarning
-                ? "Acknowledged repeated X-track alignment warning"
-                : "Acknowledged Grade-C threshold escalation",
-        },
-        role,
-      );
+      await acknowledgeEscalationApi({
+        analysisId: result.analysis_id,
+        rollId: result.roll_id,
+        pointsPer100SqYds: recalculated.pointsPer100SqYds,
+        actionTaken:
+          recalculated.isGradeEscalated && recalculated.trackAlignmentWarning
+            ? "Acknowledged Grade-C threshold and repeated track alignment warning"
+            : recalculated.trackAlignmentWarning
+              ? "Acknowledged repeated X-track alignment warning"
+              : "Acknowledged Grade-C threshold escalation",
+      });
       setToastClosed(true);
       syncSessionItem(activeSessionId, { toastClosed: true });
     } catch (failure) {
@@ -857,8 +920,7 @@ export default function HomePage() {
     setGradingPreset(item.gradingPreset);
     setLatencyMs(item.latencyMs);
     setDismissedIndices(item.dismissedIndices);
-    setApproved(item.approved);
-    setApprovedByRole(item.approvedByRole);
+    setApprovalStatus(item.approvalStatus);
     setToastClosed(item.toastClosed);
     setAnalysisStage(3);
     setActiveSessionId(item.id);
@@ -911,12 +973,6 @@ export default function HomePage() {
         ? "Repeated Track Alignment Warning"
         : "Grade C Threshold Crossed";
 
-  const isGoldenActive = Boolean(
-    goldenBaseline.configured || result?.baseline_configured,
-  );
-  const canSelectGoldenImage = Boolean(
-    activeSelectedFrame && isImageFilename(activeSelectedFrame.file),
-  );
   const hasImageBatchSelected =
     selectedFrames.length > 0 &&
     selectedFrames.every((item) => isImageFilename(item.file));
@@ -928,10 +984,10 @@ export default function HomePage() {
 
   return (
     <main className="workspace-shell">
-      {/* Shared Top Header with Inspect | Roll History & Analytics switcher */}
+      {/* Shared Top Header with Inspect | Roll History | Yield Analytics */}
       <WorkspaceHeader />
 
-      {/* Compact Dismissible Demo Banner */}
+      {/* Compact Dismissible Status Banner */}
       {showDemoBanner && (
         <div className="demo-pill-banner" role="note">
           <div className="demo-pill-content">
@@ -939,8 +995,7 @@ export default function HomePage() {
             <span>
               <strong>ASTM D5430-13 4-Point Roll Engine</strong> · Active loom:{" "}
               <strong>{machineId}</strong> · <strong>{shift}</strong> · SQLite
-              roll &amp; machine faults auto-persist · Signed in as:{" "}
-              <strong>{formatRoleLabel(role)}</strong>
+              roll persistence active · <strong>Manager</strong>
             </span>
           </div>
           <button
@@ -974,27 +1029,16 @@ export default function HomePage() {
                 : ""}
             </p>
             <div className="toast-actions">
-              <span
-                className="rbac-tooltip-wrap"
-                data-tooltip={!isManager ? MANAGER_REQUIRED_TOOLTIP : undefined}
+              <button
+                type="button"
+                className="toast-ack-btn"
+                disabled={acknowledgingAlert}
+                onClick={() => {
+                  void handleAcknowledgeEscalation();
+                }}
               >
-                <button
-                  type="button"
-                  className="toast-ack-btn"
-                  disabled={!isManager || acknowledgingAlert}
-                  title={!isManager ? MANAGER_REQUIRED_TOOLTIP : undefined}
-                  onClick={() => {
-                    void handleAcknowledgeEscalation();
-                  }}
-                >
-                  {!isManager && (
-                    <span aria-hidden="true" style={{ fontSize: "11px" }}>
-                      🔒
-                    </span>
-                  )}
-                  {acknowledgingAlert ? "Acknowledging…" : "Acknowledge"}
-                </button>
-              </span>
+                {acknowledgingAlert ? "Acknowledging…" : "Acknowledge"}
+              </button>
             </div>
           </div>
           <button
@@ -1017,6 +1061,16 @@ export default function HomePage() {
               <span className="step-badge">01</span>
               <h2 id="upload-title">Choose a sample</h2>
             </div>
+
+            <button
+              type="button"
+              className="action-btn exit-inspection-btn"
+              disabled={!busy && !result && selectedFrames.length === 0}
+              onClick={requestExitInspection}
+              title="Abort or exit the current inspection"
+            >
+              Exit Inspection
+            </button>
           </div>
 
           <div className="upload-body">
@@ -1183,38 +1237,69 @@ export default function HomePage() {
                       result?.frames?.[idx]?.original_image ||
                       "";
                     return (
-                      <button
+                      <div
                         key={frameItem.localId}
-                        type="button"
+                        role="listitem"
                         className={`roll-frame-card ${isSelected ? "is-active" : ""}`}
-                        aria-pressed={isSelected}
-                        onClick={() => {
-                          setActiveFrameIndex(idx);
-                          setMediaError(false);
-                        }}
                       >
-                        <span className="roll-frame-thumb" aria-hidden="true">
-                          {thumbSrc ? (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img src={thumbSrc} alt="" />
-                          ) : (
-                            <span>F{idx + 1}</span>
-                          )}
-                        </span>
-                        <span
-                          className={`roll-frame-badge tabular ${frameGrade ? `grade-${frameGrade}` : "grade-pending"}`}
+                        <button
+                          type="button"
+                          className="roll-frame-remove-btn"
+                          disabled={busy}
+                          aria-label={`Remove ${frameItem.fileName} from batch`}
+                          title={`Remove ${frameItem.fileName}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            removeBatchFrame(frameItem.localId);
+                          }}
                         >
-                          {frameGrade
-                            ? `Frame ${idx + 1} · Grade ${frameGrade}`
-                            : `Frame ${idx + 1} · Ready`}
-                        </span>
-                        <span
-                          className="roll-frame-filename"
-                          title={frameItem.fileName}
+                          <svg
+                            width="12"
+                            height="12"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2.5"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <line x1="18" y1="6" x2="6" y2="18" />
+                            <line x1="6" y1="6" x2="18" y2="18" />
+                          </svg>
+                        </button>
+                        <button
+                          type="button"
+                          className="roll-frame-select-btn"
+                          aria-pressed={isSelected}
+                          onClick={() => {
+                            setActiveFrameIndex(idx);
+                            setMediaError(false);
+                          }}
                         >
-                          {frameItem.fileName}
-                        </span>
-                      </button>
+                          <span className="roll-frame-thumb" aria-hidden="true">
+                            {thumbSrc ? (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img src={thumbSrc} alt="" />
+                            ) : (
+                              <span>F{idx + 1}</span>
+                            )}
+                          </span>
+                          <span
+                            className={`roll-frame-badge tabular ${frameGrade ? `grade-${frameGrade}` : "grade-pending"}`}
+                          >
+                            {frameGrade
+                              ? `Frame ${idx + 1} · Grade ${frameGrade}`
+                              : `Frame ${idx + 1} · Ready`}
+                          </span>
+                          <span
+                            className="roll-frame-filename"
+                            title={frameItem.fileName}
+                          >
+                            {frameItem.fileName}
+                          </span>
+                        </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -1246,67 +1331,6 @@ export default function HomePage() {
               </div>
 
               <div className="control-row">
-                <span className="control-label">Golden Reference</span>
-                <div
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    flexWrap: "wrap",
-                  }}
-                >
-                  {isGoldenActive && (
-                    <span
-                      className="golden-active-badge"
-                      title={
-                        goldenBaseline.filename
-                          ? `Reference: ${goldenBaseline.filename}`
-                          : "Golden Sample weave reference active"
-                      }
-                    >
-                      Golden Baseline Active ✓
-                    </span>
-                  )}
-                  <span
-                    className="rbac-tooltip-wrap"
-                    data-tooltip={
-                      !isManager
-                        ? MANAGER_REQUIRED_TOOLTIP
-                        : !canSelectGoldenImage
-                          ? "Select a clean PNG/JPEG image first"
-                          : undefined
-                    }
-                  >
-                    <button
-                      type="button"
-                      className="golden-action-btn"
-                      disabled={
-                        !isManager ||
-                        !canSelectGoldenImage ||
-                        savingBaseline ||
-                        busy
-                      }
-                      title={
-                        !isManager
-                          ? MANAGER_REQUIRED_TOOLTIP
-                          : "Register active frame as Grade-A Golden Baseline"
-                      }
-                      onClick={() => {
-                        void handleSetGoldenBaseline();
-                      }}
-                    >
-                      {!isManager && (
-                        <span aria-hidden="true" style={{ fontSize: "11px" }}>
-                          🔒
-                        </span>
-                      )}
-                      {savingBaseline ? "Saving…" : "Set as Golden Baseline"}
-                    </button>
-                  </span>
-                </div>
-              </div>
-
-              <div className="control-row">
                 <span className="control-label">Grading Preset</span>
                 <div
                   className="preset-segmented"
@@ -1322,28 +1346,15 @@ export default function HomePage() {
                   >
                     Standard
                   </button>
-                  <span
-                    className="rbac-tooltip-wrap"
-                    data-tooltip={
-                      !isManager ? MANAGER_REQUIRED_TOOLTIP : undefined
-                    }
+                  <button
+                    type="button"
+                    className={`preset-btn ${gradingPreset === "export_strict" ? "is-active" : ""}`}
+                    aria-pressed={gradingPreset === "export_strict"}
+                    disabled={busy}
+                    onClick={() => handlePresetChange("export_strict")}
                   >
-                    <button
-                      type="button"
-                      className={`preset-btn ${gradingPreset === "export_strict" ? "is-active" : ""}`}
-                      aria-pressed={gradingPreset === "export_strict"}
-                      disabled={!isManager || busy}
-                      title={!isManager ? MANAGER_REQUIRED_TOOLTIP : undefined}
-                      onClick={() => handlePresetChange("export_strict")}
-                    >
-                      {!isManager && (
-                        <span aria-hidden="true" style={{ fontSize: "10px" }}>
-                          🔒
-                        </span>
-                      )}
-                      Export Strict
-                    </button>
-                  </span>
+                    Export Strict
+                  </button>
                 </div>
               </div>
             </div>
@@ -1685,6 +1696,77 @@ export default function HomePage() {
               )}
             </div>
 
+            {result &&
+              recalculated.totalFrames > 1 &&
+              result.media_type === "image" && (
+                <div
+                  className="frame-nav-bar"
+                  role="region"
+                  aria-label="Roll frame navigation"
+                >
+                  <button
+                    type="button"
+                    className="frame-nav-btn"
+                    disabled={safeFrameIndex <= 0}
+                    aria-label="Previous frame"
+                    onClick={() => {
+                      setActiveFrameIndex(Math.max(0, safeFrameIndex - 1));
+                      setMediaError(false);
+                    }}
+                  >
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <polyline points="15 18 9 12 15 6" />
+                    </svg>
+                    <span>Previous</span>
+                  </button>
+
+                  <span className="frame-nav-counter tabular">
+                    Frame {safeFrameIndex + 1} of {recalculated.totalFrames}
+                  </span>
+
+                  <button
+                    type="button"
+                    className="frame-nav-btn"
+                    disabled={safeFrameIndex >= recalculated.totalFrames - 1}
+                    aria-label="Next frame"
+                    onClick={() => {
+                      setActiveFrameIndex(
+                        Math.min(
+                          recalculated.totalFrames - 1,
+                          safeFrameIndex + 1,
+                        ),
+                      );
+                      setMediaError(false);
+                    }}
+                  >
+                    <span>Next</span>
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <polyline points="9 18 15 12 9 6" />
+                    </svg>
+                  </button>
+                </div>
+              )}
+
             {mediaError && (
               <div
                 className="error-callout"
@@ -1822,19 +1904,53 @@ export default function HomePage() {
           </div>
 
           <div className="summary-actions">
-            <button
-              type="button"
-              className={`action-btn ${approved ? "is-verified" : ""}`}
-              disabled={!result}
-              aria-pressed={approved}
-              onClick={toggleApproveGrade}
-            >
-              {approved
-                ? approvedByRole === "manager"
-                  ? "Verified by Manager ✓"
-                  : "Verified by Operator ✓"
-                : "Approve Grade"}
-            </button>
+            {result ? (
+              recalculated.grade === "A" ? (
+                <span className="approval-status-badge status-approved">
+                  ✓ Auto-Approved (Grade A)
+                </span>
+              ) : (
+                <>
+                  <span
+                    className={`approval-status-badge status-${approvalStatus}`}
+                  >
+                    {approvalStatus === "approved"
+                      ? "✓ Approved"
+                      : approvalStatus === "declined"
+                        ? "✕ Declined"
+                        : "Pending Manager Decision"}
+                  </span>
+                  <button
+                    type="button"
+                    className={`action-btn ${approvalStatus === "approved" ? "is-verified" : "is-primary-outline"}`}
+                    disabled={decisionLoading || approvalStatus === "approved"}
+                    onClick={() => {
+                      void handleRollDecision("approved");
+                    }}
+                  >
+                    {decisionLoading && approvalStatus !== "approved"
+                      ? "Saving…"
+                      : "Approve Roll"}
+                  </button>
+                  <button
+                    type="button"
+                    className={`action-btn ${approvalStatus === "declined" ? "is-declined" : "is-decline-outline"}`}
+                    disabled={decisionLoading || approvalStatus === "declined"}
+                    onClick={() => {
+                      void handleRollDecision("declined");
+                    }}
+                  >
+                    {decisionLoading && approvalStatus !== "declined"
+                      ? "Saving…"
+                      : "Decline Roll"}
+                  </button>
+                </>
+              )
+            ) : (
+              <span className="approval-status-badge status-pending">
+                Awaiting Inspection
+              </span>
+            )}
           </div>
         </div>
 
@@ -1859,6 +1975,7 @@ export default function HomePage() {
                       recalculated.cleanYieldPercent,
                       recalculated.cleanFramesCount,
                       recalculated.totalFrames,
+                      Boolean(result.calibration_verified),
                     )} · ${gradingPreset === "export_strict" ? "Export Strict" : "Standard"}`
                   : "Normalized ASTM D5430-13 roll density & clean yield"}
               </p>
@@ -1891,15 +2008,6 @@ export default function HomePage() {
                   ? recalculated.breakdownText
                   : "Per-frame capped ASTM penalty points appear after analysis"}
               </p>
-              {result && result.baseline_similarity_score !== null && (
-                <span
-                  className={`baseline-score-chip tabular ${result.weave_deviation_flag ? "is-deviated" : "is-healthy"}`}
-                >
-                  {result.weave_deviation_flag
-                    ? `Golden Baseline: ${result.baseline_similarity_score.toFixed(1)}% · Weave Deviation`
-                    : `Golden Baseline: ${result.baseline_similarity_score.toFixed(1)}% match`}
-                </span>
-              )}
             </div>
           </div>
 
@@ -2054,7 +2162,10 @@ export default function HomePage() {
               ASTM D5430-13 calibration &amp; model provenance (
               {recalculated.pixelsPerInch} px/in ·{" "}
               {recalculated.fabricWidthInches} in width ·{" "}
-              {recalculated.totalFrames} frame
+              {result.calibration_verified
+                ? "Ruler-calibrated"
+                : "Assumed demo calibration"}{" "}
+              · {recalculated.totalFrames} frame
               {recalculated.totalFrames === 1 ? "" : "s"})
             </summary>
             <div className="provenance-drawer-body">
@@ -2177,6 +2288,88 @@ export default function HomePage() {
           </span>
         </div>
       </footer>
+
+      {showExitConfirm && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="exit-confirm-title"
+          className="confirm-modal-backdrop"
+          onClick={() => setShowExitConfirm(false)}
+        >
+          <div
+            className="card-panel confirm-modal-card"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="card-header">
+              <h2
+                id="exit-confirm-title"
+                style={{ margin: 0, fontSize: "1.05rem", fontWeight: 700 }}
+              >
+                Exit Current Inspection?
+              </h2>
+              <button
+                type="button"
+                className="modal-icon-close-btn"
+                aria-label="Close"
+                title="Close"
+                onClick={() => setShowExitConfirm(false)}
+              >
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
+              </button>
+            </div>
+            <div style={{ padding: "14px 20px 20px" }}>
+              <p
+                style={{
+                  margin: "0 0 18px",
+                  fontSize: "0.88rem",
+                  color: "var(--text-muted)",
+                  lineHeight: 1.5,
+                }}
+              >
+                {busy
+                  ? "An inspection is currently running. Exiting will abort the active run and clear temporary frames. Saved roll history will not be deleted."
+                  : "Exiting will clear the temporary selected frames and current workspace view. Previously saved roll history will not be deleted."}
+              </p>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "flex-end",
+                  gap: 10,
+                }}
+              >
+                <button
+                  type="button"
+                  className="action-btn"
+                  onClick={() => setShowExitConfirm(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="action-btn is-declined"
+                  onClick={executeExitInspection}
+                >
+                  Yes, Exit Inspection
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

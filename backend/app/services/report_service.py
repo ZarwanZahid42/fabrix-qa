@@ -1,4 +1,8 @@
-"""Grade-C escalation acknowledgement store."""
+"""Grade-C escalation acknowledgement store.
+
+Note: PDF certificates and automated PDF reports are deferred to FYP 2 and
+are not part of the current FYP 1 implementation.
+"""
 
 from __future__ import annotations
 

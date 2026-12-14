@@ -80,6 +80,25 @@ class DetectionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             detector.predict(np.zeros((20, 20, 3), np.uint8))
 
+    def test_predict_enables_agnostic_nms(self):
+        detector = FabricDetector.__new__(FabricDetector)
+        detector.confidence, detector.iou, detector.device = 0.25, 0.7, "cpu"
+        captured = {}
+
+        def fake_predict(**kwargs):
+            captured.update(kwargs)
+            return [
+                SimpleNamespace(
+                    boxes=SimpleNamespace(
+                        data=SimpleNamespace(cpu=lambda: SimpleNamespace(tolist=list))
+                    )
+                )
+            ]
+
+        detector.model = SimpleNamespace(predict=fake_predict)
+        self.assertEqual(detector.predict(np.zeros((20, 20, 3), np.uint8)), [])
+        self.assertIs(captured.get("agnostic_nms"), True)
+
     def test_overlay_and_image_no_overwrite(self):
         frame = np.zeros((64, 96, 3), np.uint8)
         self.assertTrue(np.array_equal(frame, annotate(frame, [])))

@@ -29,6 +29,10 @@ class ThresholdConfigResponse(BaseModel):
     presets: dict[GradingPreset, PresetThresholds]
     default_pixels_per_inch: float
     default_fabric_width_inches: float
+    calibration_source: Literal[
+        "assumed_demo", "manual_override", "ruler_calibrated"
+    ] = "assumed_demo"
+    calibration_verified: bool = False
     updated_by_role: str | None = None
     updated_at: str | None = None
 
@@ -40,16 +44,23 @@ class ThresholdOverrideRequest(BaseModel):
     grade_b_max: float = Field(gt=0)
     pixels_per_inch: float | None = Field(default=None, gt=0)
     fabric_width_inches: float | None = Field(default=None, gt=0)
+    reference_pixels: float | None = Field(default=None, gt=0)
+    reference_inches: float | None = Field(default=None, gt=0)
 
     @model_validator(mode="after")
     def ordered_limits(self) -> "ThresholdOverrideRequest":
         if self.grade_b_max <= self.grade_a_max:
             raise ValueError("grade_b_max must be strictly greater than grade_a_max")
+        if (self.reference_pixels is None) != (self.reference_inches is None):
+            raise ValueError(
+                "Provide both reference_pixels and reference_inches for ruler calibration"
+            )
         return self
 
 
 class RecalculateGradeRequest(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
+    analysis_id: str | None = Field(default=None, max_length=64)
     detections: list[Detection] = Field(default_factory=list)
     dismissed_indices: list[int] = Field(default_factory=list)
     grading_preset: GradingPreset = "standard"
@@ -70,19 +81,3 @@ class RecalculateGradeResponse(GradingResult):
     dismissed_detections: list[ScoredDetection]
     dismissed_count: int
     frame_summaries: list[FrameGradeSummary] = Field(default_factory=list)
-
-
-class GoldenBaselineStatus(BaseModel):
-    configured: bool
-    baseline_id: str | None = None
-    filename: str | None = None
-    registered_at: str | None = None
-    registered_by_role: str | None = None
-    image_sha256: str | None = None
-    width: int | None = None
-    height: int | None = None
-    laplacian_variance: float | None = None
-    edge_density: float | None = None
-    mean_intensity: float | None = None
-    std_intensity: float | None = None
-    grayscale_histogram: list[float] | None = None

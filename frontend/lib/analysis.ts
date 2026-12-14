@@ -1,12 +1,12 @@
-// Typed runtime-checked API client, ASTM D5430-13 single & roll-batch recalculation helpers, and RBAC utilities.
+// Typed runtime-checked API client, ASTM D5430-13 single & roll-batch recalculation helpers, and Manager auth utilities.
 
 export const API_BASE = (
   process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"
 ).replace(/\/+$/, "");
 
 export type Grade = "A" | "B" | "C" | "D";
+export type ApprovalStatus = "approved" | "pending" | "declined";
 export type GradingPreset = "standard" | "export_strict";
-export type UserRole = "operator" | "manager" | "maintenance";
 export type FactoryShift = "Shift A" | "Shift B" | "Shift C";
 export type LoomId = "LOOM-01" | "LOOM-02" | "LOOM-03";
 export type ViewMode = "boxes" | "heatmap" | "preprocessed" | "original";
@@ -21,8 +21,6 @@ export const LOOM_IDS: ReadonlyArray<LoomId> = [
   "LOOM-02",
   "LOOM-03",
 ];
-export const MANAGER_REQUIRED_TOOLTIP = "Manager role required";
-export const ROLE_STORAGE_KEY = "fabrix_qa_role";
 export const AUTH_STORAGE_KEY = "fabrix_qa_auth";
 
 export interface AuthUser {
@@ -30,7 +28,6 @@ export interface AuthUser {
   employee_id: string;
   full_name: string;
   email: string;
-  role: UserRole;
   shift: FactoryShift;
   created_at: string;
 }
@@ -89,9 +86,6 @@ export interface RollFrameResult {
   image_width: number | null;
   image_height: number | null;
   inspected_length_inches: number;
-  baseline_configured: boolean;
-  baseline_similarity_score: number | null;
-  weave_deviation_flag: boolean;
   latency_ms: number;
 }
 
@@ -110,11 +104,14 @@ export interface Analysis {
   total_roll_penalty_points: number;
   points_per_100_sq_yds: number;
   grade: Grade;
+  approval_status?: ApprovalStatus;
   grading_standard: string;
   grading_preset: GradingPreset;
   pixels_per_inch: number;
   fabric_width_inches: number;
   inspected_length_inches: number;
+  calibration_source?: "assumed_demo" | "manual_override" | "ruler_calibrated";
+  calibration_verified?: boolean;
   defect_count: number;
   needs_review_count: number;
   clean_yield_percent: number;
@@ -136,11 +133,7 @@ export interface Analysis {
   warnings: string[];
   image_width: number | null;
   image_height: number | null;
-  baseline_configured: boolean;
-  baseline_similarity_score: number | null;
-  weave_deviation_flag: boolean;
   latency_ms: number;
-  user_role: UserRole;
 }
 
 export interface RollAnalysis extends Analysis {
@@ -223,21 +216,6 @@ export interface SpatialDefectPoint {
   severity: "high" | "medium" | "low";
 }
 
-export interface GoldenBaselineStatus {
-  configured: boolean;
-  baseline_id?: string | null;
-  filename?: string | null;
-  registered_at?: string | null;
-  registered_by_role?: string | null;
-  image_sha256?: string | null;
-  width?: number | null;
-  height?: number | null;
-  laplacian_variance?: number | null;
-  edge_density?: number | null;
-  mean_intensity?: number | null;
-  std_intensity?: number | null;
-}
-
 export interface GradeBandItem {
   grade: "A" | "B" | "C";
   label: string;
@@ -259,9 +237,12 @@ export const PRESET_GRADE_BANDS: Record<
   ],
 };
 
-const DEFAULT_PIXELS_PER_INCH = 25.4;
 const DEFAULT_FABRIC_WIDTH_INCHES = 60.0;
 const DEFAULT_FRAME_PX = 640;
+// Assumed demo calibration: 640 px covering an assumed 60-inch roll width (~10.6667 px/in).
+const DEFAULT_PIXELS_PER_INCH = Number(
+  (DEFAULT_FRAME_PX / DEFAULT_FABRIC_WIDTH_INCHES).toFixed(4),
+);
 const MAX_POINTS_PER_FRAME = 4;
 const LOW_CONFIDENCE_CEILING = 0.45;
 const LOW_CONFIDENCE_MESSAGE =
@@ -289,16 +270,6 @@ const number = (v: unknown): v is number =>
   typeof v === "number" && Number.isFinite(v);
 const clamp = (value: number, min: number, max: number): number =>
   Math.min(max, Math.max(min, value));
-
-export function canPerformManagerAction(role: UserRole): boolean {
-  return role === "manager";
-}
-
-export function normalizeRole(raw: unknown): UserRole {
-  if (raw === "manager") return "manager";
-  if (raw === "maintenance") return "maintenance";
-  return "operator";
-}
 
 export function normalizeLoomId(raw: unknown): LoomId {
   if (raw === "LOOM-02") return "LOOM-02";
@@ -343,26 +314,6 @@ export function evaluatePasswordStrength(
   return { level: 2, label: "Fair" };
 }
 
-export function formatRoleLabel(role: UserRole): string {
-  if (role === "manager") return "Manager";
-  if (role === "maintenance") return "Maintenance";
-  return "Operator";
-}
-
-export function defaultRouteForRole(role: UserRole): string {
-  return role === "maintenance" ? "/maintenance" : "/";
-}
-
-export function canAccessRoute(role: UserRole, pathname: string): boolean {
-  if (pathname === "/") {
-    return role === "operator" || role === "manager";
-  }
-  if (pathname.startsWith("/maintenance")) {
-    return role === "maintenance" || role === "manager";
-  }
-  return true;
-}
-
 export function parseAuthResponse(value: unknown): AuthSession {
   if (
     !record(value) ||
@@ -373,19 +324,10 @@ export function parseAuthResponse(value: unknown): AuthSession {
     typeof value.user.full_name !== "string" ||
     value.user.full_name.trim().length === 0 ||
     typeof value.user.email !== "string" ||
-    value.user.email.trim().length === 0 ||
-    typeof value.user.role !== "string" ||
-    !["operator", "manager", "maintenance"].includes(value.user.role)
+    value.user.email.trim().length === 0
   ) {
     throw new Error("Unexpected authentication payload returned by backend.");
   }
-  const normalizedUserRole = normalizeRole(value.user.role);
-  const fallbackEmpId =
-    normalizedUserRole === "manager"
-      ? "MGR-01"
-      : normalizedUserRole === "maintenance"
-        ? "MNT-04"
-        : "OP-101";
   return {
     access_token: value.access_token,
     token_type: "bearer",
@@ -395,10 +337,9 @@ export function parseAuthResponse(value: unknown): AuthSession {
         typeof value.user.employee_id === "string" &&
         value.user.employee_id.trim().length > 0
           ? value.user.employee_id.trim().toUpperCase()
-          : fallbackEmpId,
+          : "MGR-01",
       full_name: value.user.full_name,
       email: value.user.email,
-      role: normalizedUserRole,
       shift: normalizeShift(value.user.shift),
       created_at:
         typeof value.user.created_at === "string"
@@ -434,8 +375,7 @@ export function readStoredAuthToken(): string | null {
   return readStoredAuthSession()?.access_token ?? null;
 }
 
-export function buildRoleHeaders(
-  role: UserRole,
+export function buildAuthHeaders(
   extra?: Record<string, string>,
   explicitToken?: string | null,
 ): Record<string, string> {
@@ -443,7 +383,6 @@ export function buildRoleHeaders(
     explicitToken !== undefined ? explicitToken : readStoredAuthToken();
   const headers: Record<string, string> = {
     ...extra,
-    "X-User-Role": role,
   };
   if (token) {
     headers.Authorization = `Bearer ${token}`;
@@ -626,7 +565,6 @@ export function recalculateAstmInspection(
   const pixelsPerInch = options.pixelsPerInch ?? DEFAULT_PIXELS_PER_INCH;
   const fabricWidthInches =
     options.fabricWidthInches ?? DEFAULT_FABRIC_WIDTH_INCHES;
-  const mediaType = options.mediaType ?? "image";
 
   const maxX2 = detections.reduce((m, d) => Math.max(m, d.xyxy[2]), 0);
   const maxY2 = detections.reduce((m, d) => Math.max(m, d.xyxy[3]), 0);
@@ -753,12 +691,39 @@ export function recalculateAstmInspection(
   const cleanFramesCount = frameSummaries.filter(
     (item) => item.defect_count === 0,
   ).length;
-  const cleanYieldPercent =
-    mediaType === "video" || safeFrames > 1
-      ? Number(((cleanFramesCount / safeFrames) * 100.0).toFixed(2))
-      : activeDetections.length === 0
-        ? 100.0
-        : 0.0;
+  // Area-based Clean Yield % = ((Inspected Area - Defective Area) / Inspected Area) * 100
+  const frameAreasPx: number[] = [];
+  for (let frameIdx = 0; frameIdx < safeFrames; frameIdx += 1) {
+    const framePx = resolveFramePixels(
+      frameIdx,
+      options.frameDimensions,
+      refWidthPx,
+      refHeightPx,
+    );
+    frameAreasPx.push(Math.max(1, framePx.width * framePx.height));
+  }
+  const defectiveAreaByFrame = new Map<number, number>();
+  for (const item of activeDetections) {
+    const rawIdx = item.detection.frame_index ?? 0;
+    const fIdx = rawIdx >= 0 && rawIdx < safeFrames ? rawIdx : 0;
+    const [x1, y1, x2, y2] = item.detection.xyxy;
+    const boxArea = Math.max(0, (x2 - x1) * (y2 - y1));
+    defectiveAreaByFrame.set(
+      fIdx,
+      (defectiveAreaByFrame.get(fIdx) ?? 0) + boxArea,
+    );
+  }
+  const totalInspectedPx = frameAreasPx.reduce((sum, a) => sum + a, 0);
+  const totalDefectivePx = frameAreasPx.reduce(
+    (sum, area, idx) =>
+      sum + Math.min(area, defectiveAreaByFrame.get(idx) ?? 0),
+    0,
+  );
+  const cleanRatio = Math.max(
+    0,
+    Math.min(1, (totalInspectedPx - totalDefectivePx) / totalInspectedPx),
+  );
+  const cleanYieldPercent = Number((cleanRatio * 100.0).toFixed(2));
 
   const needsReviewCount = activeDetections.filter(
     (item) => item.detection.needs_review,
@@ -903,11 +868,15 @@ export function formatCleanYieldFrames(
   cleanYieldPercent: number,
   cleanFramesCount: number,
   totalFrames: number,
+  calibrationVerified = false,
 ): string {
   const yieldText = Number.isInteger(cleanYieldPercent)
     ? String(cleanYieldPercent)
     : cleanYieldPercent.toFixed(1);
-  return `${yieldText}% Clean Yield (${cleanFramesCount}/${totalFrames} Frames)`;
+  const frameTag =
+    totalFrames > 1 ? ` · ${cleanFramesCount}/${totalFrames} clean frames` : "";
+  const calTag = calibrationVerified ? "Area-Based" : "Provisional · Assumed Cal.";
+  return `${yieldText}% Clean Yield (${calTag}${frameTag})`;
 }
 
 export function formatEdgeLatency(
@@ -1067,6 +1036,14 @@ export function parseAnalysis(value: unknown): Analysis {
       ? value.points_per_100_sq_yds
       : fallbackCalc.pointsPer100SqYds,
     grade: value.grade as Grade,
+    approval_status:
+      value.approval_status === "approved" ||
+      value.approval_status === "pending" ||
+      value.approval_status === "declined"
+        ? value.approval_status
+        : value.grade === "A"
+          ? "approved"
+          : "pending",
     grading_standard:
       typeof value.grading_standard === "string"
         ? value.grading_standard
@@ -1077,6 +1054,12 @@ export function parseAnalysis(value: unknown): Analysis {
     inspected_length_inches: number(value.inspected_length_inches)
       ? value.inspected_length_inches
       : fallbackCalc.inspectedLengthInches,
+    calibration_source:
+      value.calibration_source === "ruler_calibrated" ||
+      value.calibration_source === "manual_override"
+        ? value.calibration_source
+        : "assumed_demo",
+    calibration_verified: Boolean(value.calibration_verified),
     defect_count: value.defect_count,
     needs_review_count: number(value.needs_review_count)
       ? value.needs_review_count
@@ -1118,13 +1101,7 @@ export function parseAnalysis(value: unknown): Analysis {
     warnings: value.warnings as string[],
     image_width: imageWidth,
     image_height: imageHeight,
-    baseline_configured: Boolean(value.baseline_configured),
-    baseline_similarity_score: number(value.baseline_similarity_score)
-      ? value.baseline_similarity_score
-      : null,
-    weave_deviation_flag: Boolean(value.weave_deviation_flag),
     latency_ms: number(value.latency_ms) ? value.latency_ms : 0,
-    user_role: normalizeRole(value.user_role),
   };
 }
 
@@ -1201,11 +1178,6 @@ export function parseRollAnalysis(value: unknown): RollAnalysis {
       inspected_length_inches: number(rawFrame.inspected_length_inches)
         ? rawFrame.inspected_length_inches
         : base.inspected_length_inches / Math.max(1, rawFrames.length),
-      baseline_configured: Boolean(rawFrame.baseline_configured),
-      baseline_similarity_score: number(rawFrame.baseline_similarity_score)
-        ? rawFrame.baseline_similarity_score
-        : null,
-      weave_deviation_flag: Boolean(rawFrame.weave_deviation_flag),
       latency_ms: number(rawFrame.latency_ms) ? rawFrame.latency_ms : 0,
     };
   });
@@ -1238,13 +1210,12 @@ export function parseRollAnalysis(value: unknown): RollAnalysis {
 }
 
 export async function checkBackendHealth(
-  role: UserRole = "operator",
   signal?: AbortSignal,
 ): Promise<boolean> {
   try {
     const response = await fetch(`${API_BASE}/health`, {
       method: "GET",
-      headers: buildRoleHeaders(role),
+      headers: buildAuthHeaders(),
       cache: "no-store",
       signal,
     });
@@ -1256,80 +1227,8 @@ export async function checkBackendHealth(
   }
 }
 
-export async function fetchGoldenBaseline(
-  role: UserRole,
-  signal?: AbortSignal,
-): Promise<GoldenBaselineStatus> {
-  const response = await fetch(`${API_BASE}/baseline/golden`, {
-    method: "GET",
-    headers: buildRoleHeaders(role),
-    cache: "no-store",
-    signal,
-  });
-  const payload: unknown = await response.json();
-  if (!response.ok || !record(payload)) {
-    return { configured: false };
-  }
-  return {
-    configured: Boolean(payload.configured),
-    baseline_id:
-      typeof payload.baseline_id === "string" ? payload.baseline_id : null,
-    filename: typeof payload.filename === "string" ? payload.filename : null,
-    registered_at:
-      typeof payload.registered_at === "string" ? payload.registered_at : null,
-    registered_by_role:
-      typeof payload.registered_by_role === "string"
-        ? payload.registered_by_role
-        : null,
-    laplacian_variance: number(payload.laplacian_variance)
-      ? payload.laplacian_variance
-      : null,
-    edge_density: number(payload.edge_density) ? payload.edge_density : null,
-  };
-}
-
-export async function uploadGoldenBaseline(
-  file: File,
-  role: UserRole,
-  signal?: AbortSignal,
-): Promise<GoldenBaselineStatus> {
-  const form = new FormData();
-  form.append("file", file);
-  const response = await fetch(`${API_BASE}/baseline/golden`, {
-    method: "POST",
-    headers: buildRoleHeaders(role),
-    body: form,
-    signal,
-  });
-  const payload: unknown = await response.json();
-  if (!response.ok || !record(payload)) {
-    throw new Error(
-      record(payload) && typeof payload.detail === "string"
-        ? payload.detail
-        : `Golden baseline upload failed (${response.status}).`,
-    );
-  }
-  return {
-    configured: Boolean(payload.configured),
-    baseline_id:
-      typeof payload.baseline_id === "string" ? payload.baseline_id : null,
-    filename: typeof payload.filename === "string" ? payload.filename : null,
-    registered_at:
-      typeof payload.registered_at === "string" ? payload.registered_at : null,
-    registered_by_role:
-      typeof payload.registered_by_role === "string"
-        ? payload.registered_by_role
-        : null,
-    laplacian_variance: number(payload.laplacian_variance)
-      ? payload.laplacian_variance
-      : null,
-    edge_density: number(payload.edge_density) ? payload.edge_density : null,
-  };
-}
-
 export interface AnalyzeRequestOptions {
   signal: AbortSignal;
-  role?: UserRole;
   gradingPreset?: GradingPreset;
   machineId?: string;
 }
@@ -1342,7 +1241,6 @@ export async function analyzeFile(
     optionsOrSignal instanceof AbortSignal
       ? { signal: optionsOrSignal }
       : optionsOrSignal;
-  const role = opts.role ?? "operator";
   const preset = opts.gradingPreset ?? "standard";
   const machineId = opts.machineId ?? "LOOM-01";
 
@@ -1357,7 +1255,7 @@ export async function analyzeFile(
   });
   const response = await fetch(`${API_BASE}/api/analyze?${query.toString()}`, {
     method: "POST",
-    headers: buildRoleHeaders(role),
+    headers: buildAuthHeaders(),
     body: form,
     signal: opts.signal,
   });
@@ -1380,7 +1278,6 @@ export async function analyzeRollFiles(
     optionsOrSignal instanceof AbortSignal
       ? { signal: optionsOrSignal }
       : optionsOrSignal;
-  const role = opts.role ?? "operator";
   const preset = opts.gradingPreset ?? "standard";
   const machineId = opts.machineId ?? "LOOM-01";
 
@@ -1397,7 +1294,7 @@ export async function analyzeRollFiles(
   });
   const response = await fetch(`${API_BASE}/analyze-roll?${query.toString()}`, {
     method: "POST",
-    headers: buildRoleHeaders(role),
+    headers: buildAuthHeaders(),
     body: form,
     signal: opts.signal,
   });
@@ -1413,6 +1310,7 @@ export async function analyzeRollFiles(
 }
 
 export interface RecalculateApiInput {
+  analysisId?: string;
   detections: Detection[];
   dismissedIndices: number[];
   gradingPreset: GradingPreset;
@@ -1428,7 +1326,6 @@ export interface RecalculateApiInput {
 
 export async function requestRecalculateGrade(
   input: RecalculateApiInput,
-  role: UserRole,
   signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
   const frameDimsPayload =
@@ -1440,8 +1337,9 @@ export async function requestRecalculateGrade(
 
   const response = await fetch(`${API_BASE}/recalculate-grade`, {
     method: "POST",
-    headers: buildRoleHeaders(role, { "Content-Type": "application/json" }),
+    headers: buildAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({
+      analysis_id: input.analysisId ?? null,
       detections: input.detections.map((d) => ({
         class_name: d.class_name,
         confidence: d.confidence,
@@ -1480,12 +1378,11 @@ export async function acknowledgeEscalationApi(
     pointsPer100SqYds: number;
     actionTaken?: string;
   },
-  role: UserRole,
   signal?: AbortSignal,
 ): Promise<void> {
   const response = await fetch(`${API_BASE}/alerts/acknowledge`, {
     method: "POST",
-    headers: buildRoleHeaders(role, { "Content-Type": "application/json" }),
+    headers: buildAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({
       analysis_id: input.analysisId,
       roll_id: input.rollId ?? undefined,
@@ -1551,7 +1448,6 @@ export async function signupUserApi(
     employee_id: string;
     email: string;
     password: string;
-    role: UserRole;
     shift: FactoryShift;
   },
   signal?: AbortSignal,
@@ -1564,7 +1460,6 @@ export async function signupUserApi(
       employee_id: input.employee_id.trim().toUpperCase(),
       email: input.email.trim().toLowerCase(),
       password: input.password,
-      role: input.role,
       shift: input.shift,
     }),
     signal,
@@ -1617,227 +1512,205 @@ export async function fetchCurrentUserApi(
   return parseAuthResponse(payload);
 }
 
-export type MachineIssueType =
-  | "Track Alignment Drift"
-  | "Repeated Hole Pattern"
-  | "Oil Contamination"
-  | "Grade-C Threshold Exceeded";
-export type MachineSeverity = "Warning" | "Critical";
-export type MachineReportStatus = "Open" | "Resolved";
-export type LoomHealthStatus = "Healthy" | "Warning" | "Critical";
+// --- Roll History & Industrial Yield Analytics APIs ---
+// Note: PDF certificates and automated PDF reports are deferred to FYP 2.
 
-export interface MachineReportItem {
-  id: number;
-  report_code: string;
-  machine_id: string;
-  roll_code: string;
-  issue_type: string;
-  severity: MachineSeverity;
+export interface RollHistoryItem {
+  analysis_id: string;
+  roll_id: string;
+  timestamp: string;
+  media_type: "image" | "video";
+  preset: GradingPreset;
+  total_points: number;
+  points_per_100_sq_yds: number;
+  grade: Grade;
+  clean_yield_percent: number;
+  frames_processed: number;
   defect_count: number;
-  x_track_percent: number | null;
-  status: MachineReportStatus;
-  resolved_by: string | null;
-  resolution_note: string | null;
-  resolved_at: string | null;
-  created_at: string;
-}
-
-export interface LoomHealthCard {
+  defect_breakdown_by_class: Record<string, { count: number; points: number }>;
+  annotated_url: string;
+  warnings: string[];
   machine_id: string;
-  status: LoomHealthStatus;
-  open_reports_count: number;
+  shift: string;
+  inspected_by: string;
+  fabric_width_inches: number;
+  inspected_length_inches: number;
+  pixels_per_inch: number;
+  track_alignment_warning: boolean;
+  aligned_track_x: number | null;
+  approval_status?: ApprovalStatus;
+  decision_by?: string | null;
+  decision_at?: string | null;
+}
+
+export interface RollHistoryDetail extends RollHistoryItem {
+  detections: Detection[];
+}
+
+export interface HistorySummaryCounts {
+  total_rolls: number;
+  grade_a_count: number;
+  grade_b_count: number;
+  grade_c_count: number;
+  average_yield_percent: number;
+}
+
+export interface RollHistoryListResponse {
+  items: RollHistoryItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  summary: HistorySummaryCounts;
+}
+
+export interface GradeDistributionItem {
+  grade: Grade;
+  count: number;
+  percentage: number;
+}
+
+export interface DefectClassAnalyticsItem {
+  class_name: string;
+  count: number;
+  points: number;
+  percentage: number;
+}
+
+export interface YieldTrendPoint {
+  analysis_id: string;
+  roll_id: string;
+  timestamp: string;
+  grade: Grade;
+  clean_yield_percent: number;
+  points_per_100_sq_yds: number;
+  defect_count: number;
+  total_points: number;
+  machine_id: string;
+}
+
+export interface AnalyticsResponse {
   total_rolls_inspected: number;
-  average_clean_yield_percent: number;
-  recurring_track_warning: boolean;
-  latest_x_track_percent: number | null;
+  average_yield_percent: number;
+  pass_rate_percent: number;
+  total_sq_yds_inspected: number;
+  total_frames_inspected: number;
+  total_defects_detected: number;
+  top_recurring_defect: string | null;
+  top_recurring_defect_count: number;
+  grade_distribution: GradeDistributionItem[];
+  defect_breakdown: DefectClassAnalyticsItem[];
+  yield_trend: YieldTrendPoint[];
+  recurring_defect_alerts: string[];
 }
 
-export interface MachineHealthSummary {
-  active_looms_monitored: number;
-  open_maintenance_alerts: number;
-  most_frequent_fault: string;
-  most_frequent_fault_count: number;
-  resolved_issues_count: number;
-  looms: LoomHealthCard[];
-}
-
-export function parseMachineReportItem(
-  item: unknown,
-  idx = 0,
-): MachineReportItem {
-  if (
-    !record(item) ||
-    !number(item.id) ||
-    typeof item.machine_id !== "string" ||
-    typeof item.roll_code !== "string" ||
-    typeof item.issue_type !== "string" ||
-    typeof item.severity !== "string" ||
-    !["Warning", "Critical"].includes(item.severity) ||
-    typeof item.status !== "string" ||
-    !["Open", "Resolved"].includes(item.status) ||
-    typeof item.created_at !== "string"
-  ) {
-    throw new Error(`Invalid machine defect report at index ${idx}.`);
+export async function fetchRollHistory(
+  options: {
+    grade?: "ALL" | Grade;
+    search?: string;
+    sort?: "newest" | "oldest";
+    page?: number;
+    pageSize?: number;
+    signal?: AbortSignal;
+  } = {},
+): Promise<RollHistoryListResponse> {
+  const query = new URLSearchParams();
+  if (options.grade && options.grade !== "ALL") {
+    query.set("grade", options.grade);
   }
-  return {
-    id: item.id,
-    report_code:
-      typeof item.report_code === "string"
-        ? item.report_code
-        : `MNT-${String(item.id).padStart(3, "0")}`,
-    machine_id: item.machine_id,
-    roll_code: item.roll_code,
-    issue_type: item.issue_type,
-    severity: item.severity as MachineSeverity,
-    defect_count: number(item.defect_count) ? item.defect_count : 1,
-    x_track_percent: number(item.x_track_percent) ? item.x_track_percent : null,
-    status: item.status as MachineReportStatus,
-    resolved_by: typeof item.resolved_by === "string" ? item.resolved_by : null,
-    resolution_note:
-      typeof item.resolution_note === "string" ? item.resolution_note : null,
-    resolved_at: typeof item.resolved_at === "string" ? item.resolved_at : null,
-    created_at: item.created_at,
-  };
-}
-
-export function parseMachineReportsList(value: unknown): MachineReportItem[] {
-  if (!Array.isArray(value)) {
-    throw new Error("Unexpected machine defect reports payload from backend.");
+  if (options.search && options.search.trim()) {
+    query.set("search", options.search.trim());
   }
-  return value.map((item, idx) => parseMachineReportItem(item, idx));
-}
-
-export function parseMachineHealthSummary(
-  value: unknown,
-): MachineHealthSummary {
-  if (
-    !record(value) ||
-    !number(value.active_looms_monitored) ||
-    !number(value.open_maintenance_alerts) ||
-    typeof value.most_frequent_fault !== "string" ||
-    !number(value.resolved_issues_count) ||
-    !Array.isArray(value.looms)
-  ) {
-    throw new Error("Unexpected machine health summary payload from backend.");
+  if (options.sort) {
+    query.set("sort", options.sort);
   }
-  const looms: LoomHealthCard[] = value.looms.map((loom, idx) => {
-    if (
-      !record(loom) ||
-      typeof loom.machine_id !== "string" ||
-      typeof loom.status !== "string" ||
-      !["Healthy", "Warning", "Critical"].includes(loom.status) ||
-      !number(loom.total_rolls_inspected) ||
-      !number(loom.average_clean_yield_percent)
-    ) {
-      throw new Error(`Invalid loom health card at index ${idx}.`);
-    }
-    return {
-      machine_id: loom.machine_id,
-      status: loom.status as LoomHealthStatus,
-      open_reports_count: number(loom.open_reports_count)
-        ? loom.open_reports_count
-        : 0,
-      total_rolls_inspected: loom.total_rolls_inspected,
-      average_clean_yield_percent: loom.average_clean_yield_percent,
-      recurring_track_warning: Boolean(loom.recurring_track_warning),
-      latest_x_track_percent: number(loom.latest_x_track_percent)
-        ? loom.latest_x_track_percent
-        : null,
-    };
-  });
-
-  return {
-    active_looms_monitored: value.active_looms_monitored,
-    open_maintenance_alerts: value.open_maintenance_alerts,
-    most_frequent_fault: value.most_frequent_fault,
-    most_frequent_fault_count: number(value.most_frequent_fault_count)
-      ? value.most_frequent_fault_count
-      : 0,
-    resolved_issues_count: value.resolved_issues_count,
-    looms,
-  };
-}
-
-export async function fetchMachineHealthSummary(
-  role: UserRole = "maintenance",
-  signal?: AbortSignal,
-): Promise<MachineHealthSummary> {
-  const response = await fetch(`${API_BASE}/machines/summary`, {
+  if (options.page) {
+    query.set("page", String(options.page));
+  }
+  if (options.pageSize) {
+    query.set("page_size", String(options.pageSize));
+  }
+  const qs = query.toString();
+  const response = await fetch(`${API_BASE}/api/history${qs ? `?${qs}` : ""}`, {
     method: "GET",
-    headers: buildRoleHeaders(role),
+    headers: buildAuthHeaders(),
     cache: "no-store",
-    signal,
+    signal: options.signal,
   });
   const payload: unknown = await response.json().catch(() => null);
-  if (!response.ok) {
+  if (!response.ok || !record(payload)) {
     throw new Error(
       record(payload) && typeof payload.detail === "string"
         ? payload.detail
-        : `Could not load machine health summary (${response.status}).`,
+        : `Could not load roll history (${response.status}).`,
     );
   }
-  return parseMachineHealthSummary(payload);
+  return payload as unknown as RollHistoryListResponse;
 }
 
-export async function fetchMachineReports(
-  options: {
-    machineId?: string;
-    status?: "ALL" | "Open" | "Resolved";
-    role?: UserRole;
-    signal?: AbortSignal;
-  } = {},
-): Promise<MachineReportItem[]> {
-  const role = options.role ?? "maintenance";
-  const query = new URLSearchParams();
-  if (options.machineId && options.machineId !== "ALL") {
-    query.set("machine_id", options.machineId);
-  }
-  if (options.status && options.status !== "ALL") {
-    query.set("status", options.status);
-  }
-  const qs = query.toString();
+export async function decideRollStatusApi(
+  analysisId: string,
+  decision: "approved" | "declined",
+): Promise<RollHistoryItem> {
   const response = await fetch(
-    `${API_BASE}/machines/reports${qs ? `?${qs}` : ""}`,
+    `${API_BASE}/api/history/${encodeURIComponent(analysisId)}/decision`,
     {
-      method: "GET",
-      headers: buildRoleHeaders(role),
-      cache: "no-store",
-      signal: options.signal,
+      method: "POST",
+      headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ decision }),
     },
   );
   const payload: unknown = await response.json().catch(() => null);
-  if (!response.ok) {
+  if (!response.ok || !record(payload)) {
     throw new Error(
       record(payload) && typeof payload.detail === "string"
         ? payload.detail
-        : `Could not load machine defect reports (${response.status}).`,
+        : `Could not update roll decision (${response.status}).`,
     );
   }
-  return parseMachineReportsList(payload);
+  return payload as unknown as RollHistoryItem;
 }
 
-export async function resolveMachineReportApi(
-  reportId: number,
-  resolutionNote: string,
-  role: UserRole = "maintenance",
+export async function fetchRollHistoryDetail(
+  analysisId: string,
   signal?: AbortSignal,
-): Promise<MachineReportItem> {
+): Promise<RollHistoryDetail> {
   const response = await fetch(
-    `${API_BASE}/machines/reports/${encodeURIComponent(String(reportId))}/resolve`,
+    `${API_BASE}/api/history/${encodeURIComponent(analysisId)}`,
     {
-      method: "PATCH",
-      headers: buildRoleHeaders(role, { "Content-Type": "application/json" }),
-      body: JSON.stringify({ resolution_note: resolutionNote.trim() }),
+      method: "GET",
+      headers: buildAuthHeaders(),
+      cache: "no-store",
       signal,
     },
   );
   const payload: unknown = await response.json().catch(() => null);
-  if (!response.ok) {
+  if (!response.ok || !record(payload)) {
     throw new Error(
       record(payload) && typeof payload.detail === "string"
         ? payload.detail
-        : `Could not mark machine report resolved (${response.status}).`,
+        : `Could not load roll inspection detail (${response.status}).`,
     );
   }
-  return parseMachineReportItem(payload);
+  return payload as unknown as RollHistoryDetail;
+}
+
+export async function fetchYieldAnalytics(
+  signal?: AbortSignal,
+): Promise<AnalyticsResponse> {
+  const response = await fetch(`${API_BASE}/api/analytics`, {
+    method: "GET",
+    headers: buildAuthHeaders(),
+    cache: "no-store",
+    signal,
+  });
+  const payload: unknown = await response.json().catch(() => null);
+  if (!response.ok || !record(payload)) {
+    throw new Error(
+      record(payload) && typeof payload.detail === "string"
+        ? payload.detail
+        : `Could not load yield analytics (${response.status}).`,
+    );
+  }
+  return payload as unknown as AnalyticsResponse;
 }

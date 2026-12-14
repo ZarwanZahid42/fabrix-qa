@@ -70,7 +70,7 @@ def test_max_four_points_per_frame_and_linear_yard_cap() -> None:
         make_box("hole", width_in=2.5, x1_px=150.0),
         make_box("edge_damage", width_in=10.0, x1_px=260.0),
     ]
-    img_result = grade_roll(single_frame)
+    img_result = grade_roll(single_frame, pixels_per_inch=25.4)
     assert img_result.raw_total_points == 12
     assert img_result.capped_penalty_points == 4
     assert img_result.total_points == 4
@@ -84,11 +84,13 @@ def test_max_four_points_per_frame_and_linear_yard_cap() -> None:
         make_box("hole", width_in=2.0, frame_index=2),
         make_box("stain", width_in=4.0, frame_index=2),
     ]
-    vid_result = grade_roll(multi_frame, frames_processed=5, media_type="video")
+    vid_result = grade_roll(
+        multi_frame, frames_processed=5, media_type="video", pixels_per_inch=25.4
+    )
     assert vid_result.raw_total_points == 18
     assert vid_result.capped_penalty_points == 12
-    # 2 out of 5 frames have 0 points -> 40.0% clean yield
-    assert vid_result.clean_yield_percent == 40.0
+    # Area-based Clean Yield %: 3 frames with 152.4*25.4=3870.96 px^2 each across 5 * 640*640 px^2
+    assert vid_result.clean_yield_percent == 99.43
 
     # Linear-yard cap: 3 frames spaced 10 inches apart all fall in the first 36-inch yard -> capped at 4
     yard_capped, _, _ = evaluate_inspection(
@@ -183,9 +185,42 @@ def test_track_alignment_warning_and_false_positive_dismissal() -> None:
 
 def test_clean_yield_single_image() -> None:
     assert grade_roll([]).clean_yield_percent == 100.0
-    assert (
-        grade_roll([make_box("weave_error", width_in=1.0)]).clean_yield_percent == 0.0
+    # 25.4x25.4 box in 640x640 image -> ~0.16% defective area -> ~99.84% Clean Yield
+    single = grade_roll(
+        [make_box("weave_error", width_in=1.0, height_in=1.0)], pixels_per_inch=25.4
     )
+    assert single.clean_yield_percent == 99.84
+    assert single.grade == "A"
+
+
+def test_assumed_demo_calibration_consistency_and_ruler_calibration() -> None:
+    from app.schemas.grading import ThresholdOverrideRequest
+    from app.services.grading_engine import update_threshold_configuration
+
+    # Default assumed demo calibration: 640 px covering 60 in -> 10.6667 px/in (unverified)
+    default_res = grade_roll([], image_width=640, image_height=640)
+    assert default_res.pixels_per_inch == 10.6667
+    assert default_res.fabric_width_inches == 60.0
+    assert default_res.calibration_source == "assumed_demo"
+    assert default_res.calibration_verified is False
+
+    # Ruler calibration via known physical reference in frame
+    cfg = update_threshold_configuration(
+        ThresholdOverrideRequest(
+            preset="standard",
+            grade_a_max=20.0,
+            grade_b_max=40.0,
+            reference_pixels=508.0,
+            reference_inches=20.0,
+        ),
+        role="manager",
+    )
+    assert cfg.default_pixels_per_inch == 25.4
+    assert cfg.calibration_source == "ruler_calibrated"
+    assert cfg.calibration_verified is True
+    calibrated_res = grade_roll([], image_width=640, image_height=640)
+    assert calibrated_res.calibration_source == "ruler_calibrated"
+    assert calibrated_res.calibration_verified is True
 
 
 def test_multi_image_roll_evaluation_per_frame_cap_and_cross_frame_alignment() -> None:
@@ -214,7 +249,7 @@ def test_multi_image_roll_evaluation_per_frame_cap_and_cross_frame_alignment() -
     assert summary.capped_penalty_points == 8
     assert summary.total_frames == 3
     assert summary.clean_frames_count == 1
-    assert summary.clean_yield_percent == 33.33
+    assert summary.clean_yield_percent > 95.0
     # (8 * 3600) / (45 * 60) = 10.67 pts / 100 sq. yds -> Grade A
     assert summary.points_per_100_sq_yds == 10.67
     assert summary.grade == "A"
@@ -235,7 +270,7 @@ def test_multi_image_roll_evaluation_per_frame_cap_and_cross_frame_alignment() -
     )
     assert after_dismiss.total_roll_penalty_points == 4
     assert after_dismiss.clean_frames_count == 2
-    assert after_dismiss.clean_yield_percent == 66.67
+    assert after_dismiss.clean_yield_percent > summary.clean_yield_percent
     assert after_dismiss.track_alignment_warning is False
     assert updated_frames[2].frame_points == 0
     assert updated_frames[2].frame_grade == "A"

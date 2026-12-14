@@ -1,26 +1,18 @@
-"""ASTM D5430-13 live recalculation, strictness threshold overrides, and Golden Sample routes."""
+"""ASTM D5430-13 live recalculation and strictness threshold routes."""
 
-from typing import Annotated, Literal
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query
 
-from app.core.security import (
-    AuthenticatedPrincipal,
-    UserRole,
-    enforce_preset_permission,
-    get_current_role,
-    require_inspector,
-    require_manager,
-)
+from app.core.security import AuthenticatedPrincipal, require_manager
 from app.schemas.analysis import GradingPreset
 from app.schemas.grading import (
-    GoldenBaselineStatus,
     RecalculateGradeRequest,
     RecalculateGradeResponse,
     ThresholdConfigResponse,
     ThresholdOverrideRequest,
 )
-from app.services import baseline_service
+from app.services import history_service
 from app.services.grading_engine import (
     evaluate_roll_inspection,
     get_threshold_configuration,
@@ -33,18 +25,10 @@ router = APIRouter(tags=["grading"])
 @router.post("/recalculate-grade", response_model=RecalculateGradeResponse)
 def recalculate_grade(
     payload: RecalculateGradeRequest,
-    principal: Annotated[AuthenticatedPrincipal, Depends(require_inspector)],
+    _principal: Annotated[AuthenticatedPrincipal, Depends(require_manager)],
     grading_preset: Annotated[GradingPreset | None, Query()] = None,
 ) -> RecalculateGradeResponse:
-    """Recalculate ASTM 4-point score and grade after operator false-positive review."""
-    role = principal.role
-    if (
-        payload.custom_grade_a_max is not None or payload.custom_grade_b_max is not None
-    ) and role != "manager":
-        raise HTTPException(
-            403,
-            "Forbidden: manager role required to override strictness thresholds.",
-        )
+    """Recalculate ASTM 4-point score and grade after false-positive review."""
     if (payload.custom_grade_a_max is None) != (payload.custom_grade_b_max is None):
         raise HTTPException(
             422,
@@ -60,7 +44,6 @@ def recalculate_grade(
         )
 
     effective_preset = grading_preset or payload.grading_preset
-    enforce_preset_permission(effective_preset, role)
     summary, active_scored, dismissed_scored, frame_summaries = (
         evaluate_roll_inspection(
             payload.detections,
@@ -78,6 +61,10 @@ def recalculate_grade(
             custom_grade_b_max=payload.custom_grade_b_max,
         )
     )
+    if payload.analysis_id:
+        history_service.update_roll_after_recalculation(
+            payload.analysis_id, summary, grading_preset=effective_preset
+        )
     return RecalculateGradeResponse(
         **summary.model_dump(),
         detections=active_scored,
@@ -89,7 +76,7 @@ def recalculate_grade(
 
 @router.get("/grading/thresholds", response_model=ThresholdConfigResponse)
 def read_thresholds(
-    _role: Annotated[UserRole, Depends(get_current_role)],
+    _principal: Annotated[AuthenticatedPrincipal, Depends(require_manager)],
 ) -> ThresholdConfigResponse:
     """Inspect active ASTM buyer preset thresholds and calibration defaults."""
     return get_threshold_configuration()
@@ -99,24 +86,7 @@ def read_thresholds(
 @router.put("/grading/thresholds", response_model=ThresholdConfigResponse)
 def override_thresholds(
     override: ThresholdOverrideRequest,
-    role: Annotated[Literal["manager"], Depends(require_manager)],
+    _principal: Annotated[AuthenticatedPrincipal, Depends(require_manager)],
 ) -> ThresholdConfigResponse:
-    """Manager-only endpoint to override buyer strictness cutoffs or calibration."""
-    return update_threshold_configuration(override, role=role)
-
-
-@router.get("/baseline/golden", response_model=GoldenBaselineStatus)
-def inspect_golden_baseline(
-    _role: Annotated[UserRole, Depends(get_current_role)],
-) -> GoldenBaselineStatus:
-    """Inspect the currently registered Grade-A Golden Sample reference stats."""
-    return baseline_service.get_golden_baseline_status()
-
-
-@router.post("/baseline/golden", response_model=GoldenBaselineStatus)
-def register_golden_baseline(
-    file: UploadFile,
-    role: Annotated[Literal["manager"], Depends(require_manager)],
-) -> GoldenBaselineStatus:
-    """Manager-only endpoint to register a clean Grade-A reference fabric image."""
-    return baseline_service.register_golden_upload(file, role=role)
+    """Override buyer strictness cutoffs or camera calibration."""
+    return update_threshold_configuration(override, role="manager")

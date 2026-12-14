@@ -95,6 +95,42 @@ def _ensure_sqlite_columns(engine: Engine) -> None:
                     "ALTER TABLE users ADD COLUMN default_shift VARCHAR(24) NOT NULL DEFAULT 'Shift A'"
                 )
             )
+        roll_cols = {
+            str(row[1])
+            for row in conn.execute(text("PRAGMA table_info(inspection_rolls)"))
+        }
+        if roll_cols:
+            roll_migrations = (
+                ("media_type", "VARCHAR(16) NOT NULL DEFAULT 'image'"),
+                ("defect_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("defect_breakdown_json", "TEXT NOT NULL DEFAULT '{}'"),
+                ("annotated_url", "VARCHAR(255) NOT NULL DEFAULT ''"),
+                ("warnings_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("fabric_width_inches", "FLOAT NOT NULL DEFAULT 60.0"),
+                ("inspected_length_inches", "FLOAT NOT NULL DEFAULT 36.0"),
+                ("pixels_per_inch", "FLOAT NOT NULL DEFAULT 10.6667"),
+                ("calibration_source", "VARCHAR(32) NOT NULL DEFAULT 'assumed_demo'"),
+                ("calibration_verified", "BOOLEAN NOT NULL DEFAULT 0"),
+                ("aligned_track_x", "FLOAT"),
+                ("approval_status", "VARCHAR(24) NOT NULL DEFAULT 'pending'"),
+                ("decision_by", "VARCHAR(120)"),
+                ("decision_at", "VARCHAR(64)"),
+            )
+            for col_name, col_def in roll_migrations:
+                if col_name not in roll_cols:
+                    conn.execute(
+                        text(
+                            f"ALTER TABLE inspection_rolls ADD COLUMN {col_name} {col_def}"
+                        )
+                    )
+            conn.execute(
+                text(
+                    "UPDATE inspection_rolls SET approval_status = 'approved', "
+                    "decision_by = COALESCE(decision_by, 'Auto-Approved (Grade A)') "
+                    "WHERE grade = 'A' AND approval_status = 'pending' AND decision_at IS NULL"
+                )
+            )
+        conn.execute(text("DROP TABLE IF EXISTS machine_reports"))
 
 
 def init_db_and_seed() -> None:

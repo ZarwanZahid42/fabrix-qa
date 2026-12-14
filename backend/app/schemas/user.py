@@ -7,7 +7,6 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-UserRoleType = Literal["operator", "manager", "maintenance"]
 ShiftType = Literal["Shift A", "Shift B", "Shift C"]
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -15,26 +14,24 @@ _EMP_ID_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]{1,31}$")
 
 
 class UserPublic(BaseModel):
-    """Safe public representation of an authenticated FabriX-QA factory user."""
+    """Safe public representation of an authenticated FabriX-QA Manager."""
 
     id: int
     employee_id: str
     full_name: str
     email: str
-    role: UserRoleType
     shift: ShiftType = "Shift A"
     created_at: str
 
 
 class SignupRequest(BaseModel):
-    """Payload for POST /auth/signup."""
+    """Payload for POST /auth/signup (every registered account is a Manager)."""
 
     model_config = ConfigDict(extra="forbid")
     full_name: str = Field(min_length=2, max_length=120)
     employee_id: str = Field(min_length=2, max_length=32)
     email: str = Field(min_length=5, max_length=180)
     password: str = Field(min_length=8, max_length=128)
-    role: UserRoleType = "operator"
     shift: ShiftType = "Shift A"
 
     @field_validator("full_name")
@@ -51,7 +48,7 @@ class SignupRequest(BaseModel):
         normalized = value.strip().upper()
         if not _EMP_ID_RE.fullmatch(normalized):
             raise ValueError(
-                "Employee ID must be 2–32 letters, digits, hyphens, or underscores (e.g. OP-105)."
+                "Employee ID must be 2–32 letters, digits, hyphens, or underscores (e.g. MGR-01)."
             )
         return normalized
 

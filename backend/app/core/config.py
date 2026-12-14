@@ -5,10 +5,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 ARTIFACTS_DIR = ROOT / "artifacts/demo"
 
-DEFAULT_PIXELS_PER_INCH: float = 25.4
 DEFAULT_FABRIC_WIDTH_INCHES: float = 60.0
 DEFAULT_FRAME_WIDTH_PX: int = 640
 DEFAULT_FRAME_HEIGHT_PX: int = 640
+# Assumed demo scale: 640 px covering an assumed 60-inch roll width (~10.6667 px/in).
+# Not physically verified until calibrated with a ruler/reference object in frame.
+DEFAULT_PIXELS_PER_INCH: float = round(
+    DEFAULT_FRAME_WIDTH_PX / DEFAULT_FABRIC_WIDTH_INCHES, 4
+)
 LINEAR_YARD_INCHES: float = 36.0
 MAX_POINTS_PER_FRAME: int = 4
 

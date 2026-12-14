@@ -203,3 +203,13 @@ def generate_heatmap_image_data_url(
         255,
     ).astype(np.uint8)
     return _encode_png_data_url(blended)
+
+
+def read_media_dimensions(
+    source: Path, media_type: Literal["image", "video"]
+) -> tuple[int | None, int | None]:
+    """Read (width, height) from an image or first video frame without failing the request."""
+    bgr = decode_media_bgr(source, media_type)
+    if bgr is None:
+        return None, None
+    return int(bgr.shape[1]), int(bgr.shape[0])

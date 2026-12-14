@@ -1,4 +1,4 @@
-"""FastAPI application wiring SQLite DB, JWT auth, 3-role RBAC, ASTM D5430-13 grading, and maintenance APIs."""
+"""FastAPI application wiring SQLite DB, Manager JWT auth, ASTM D5430-13 grading, history, and analytics APIs."""
 
 import os
 from collections.abc import AsyncIterator
@@ -12,7 +12,7 @@ from app.api.analyze import roll_router
 from app.api.analyze import router as analyze_router
 from app.api.auth import router as auth_router
 from app.api.grading import router as grading_router
-from app.api.machines import router as machines_router
+from app.api.history import router as history_router
 from app.db.database import init_db_and_seed
 from app.services import analysis_service
 
@@ -28,7 +28,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         analysis_service.shutdown_worker()
 
 
-app = FastAPI(title="FabriX-QA API", version="0.5.0", lifespan=lifespan)
+app = FastAPI(title="FabriX-QA API", version="0.6.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=os.environ.get(
@@ -36,7 +36,7 @@ app.add_middleware(
     ).split(","),
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-User-Role"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 # Primary /api-prefixed routes preserving existing frontend compatibility
@@ -45,14 +45,14 @@ app.include_router(roll_router, prefix="/api")
 app.include_router(auth_router, prefix="/api")
 app.include_router(grading_router, prefix="/api")
 app.include_router(alerts_router, prefix="/api")
-app.include_router(machines_router, prefix="/api")
+app.include_router(history_router, prefix="/api")
 
 # Direct root-level routes
 app.include_router(auth_router, include_in_schema=True)
 app.include_router(roll_router, include_in_schema=True)
 app.include_router(grading_router, include_in_schema=True)
 app.include_router(alerts_router, include_in_schema=True)
-app.include_router(machines_router, include_in_schema=True)
+app.include_router(history_router, include_in_schema=True)
 
 
 @app.get("/health", tags=["health"])
