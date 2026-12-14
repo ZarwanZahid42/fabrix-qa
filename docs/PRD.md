@@ -2,7 +2,8 @@
 
 **Version:** 1.0
 **Status:** Local detector → provisional grading → upload/results website prototype verified; production workflows and scoring validation remain pending
-**Last updated:** 2026-12-06
+**Last updated:** 2026-12-12
+**Note:** PDF certificates and automated PDF reports are deferred to FYP 2 and are not part of the current FYP 1 implementation.
 **Team:** Two-person final-year-project team
 **Product form:** Website only; no mobile application
 

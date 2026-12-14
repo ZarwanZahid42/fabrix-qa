@@ -120,6 +120,8 @@ def _to_history_item(row: InspectionRollORM) -> RollHistoryItem:
         fabric_width_inches=float(row.fabric_width_inches),
         inspected_length_inches=float(row.inspected_length_inches),
         pixels_per_inch=float(row.pixels_per_inch),
+        calibration_source=row.calibration_source,
+        calibration_verified=bool(row.calibration_verified),
         track_alignment_warning=bool(row.track_alignment_warning),
         aligned_track_x=row.aligned_track_x,
         baseline_similarity_score=row.baseline_similarity_score,
@@ -183,6 +185,8 @@ def save_roll_inspection(
                 fabric_width_inches=response.fabric_width_inches,
                 inspected_length_inches=response.inspected_length_inches,
                 pixels_per_inch=response.pixels_per_inch,
+                calibration_source=response.calibration_source,
+                calibration_verified=response.calibration_verified,
                 track_alignment_warning=response.track_alignment_warning,
                 aligned_track_x=response.aligned_track_x,
                 baseline_similarity_score=response.baseline_similarity_score,
@@ -212,6 +216,8 @@ def save_roll_inspection(
             existing.fabric_width_inches = response.fabric_width_inches
             existing.inspected_length_inches = response.inspected_length_inches
             existing.pixels_per_inch = response.pixels_per_inch
+            existing.calibration_source = response.calibration_source
+            existing.calibration_verified = response.calibration_verified
             existing.track_alignment_warning = response.track_alignment_warning
             existing.aligned_track_x = response.aligned_track_x
             existing.baseline_similarity_score = response.baseline_similarity_score

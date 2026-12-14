@@ -71,6 +71,10 @@ class GradingResult(BaseModel):
     pixels_per_inch: float
     fabric_width_inches: float
     inspected_length_inches: float
+    calibration_source: Literal[
+        "assumed_demo", "manual_override", "ruler_calibrated"
+    ] = "assumed_demo"
+    calibration_verified: bool = False
     defect_count: int
     needs_review_count: int = 0
     clean_yield_percent: float = 100.0

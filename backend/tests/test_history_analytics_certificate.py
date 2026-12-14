@@ -1,8 +1,9 @@
-"""Tests for persistent roll history, yield analytics, and PDF Roll Quality Certificates."""
+"""Tests for persistent roll history, recalculation sync, analytics consistency, and PDF removal."""
 
 from __future__ import annotations
 
 import base64
+import logging
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -37,6 +38,7 @@ def isolated_env(
 def test_history_persists_across_analyze_recalculate_and_restart(
     monkeypatch: pytest.MonkeyPatch,
     isolated_env: tuple[Path, Path],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     db_path, artifacts_dir = isolated_env
 
@@ -73,6 +75,9 @@ def test_history_persists_across_analyze_recalculate_and_restart(
     roll_id = created["roll_id"]
     assert created["defect_count"] == 2
     assert created["total_points"] > 0
+    assert created["clean_yield_percent"] > 95.0
+    assert created["calibration_source"] == "assumed_demo"
+    assert created["calibration_verified"] is False
 
     # Simulate server restart by disposing and re-attaching to the same SQLite DB
     database.dispose_database()
@@ -86,33 +91,34 @@ def test_history_persists_across_analyze_recalculate_and_restart(
     assert hist_payload["items"][0]["roll_id"] == roll_id
     assert hist_payload["items"][0]["defect_count"] == 2
 
-    # Dismiss both detections via /api/recalculate-grade -> persisted record updates
-    recalc_resp = client.post(
-        "/api/recalculate-grade",
-        json={
-            "analysis_id": analysis_id,
-            "detections": [
-                {
-                    "class_name": d["class_name"],
-                    "confidence": d["confidence"],
-                    "xyxy": d["xyxy"],
-                    "frame_index": d.get("frame_index"),
-                    "time_seconds": d.get("time_seconds"),
-                }
-                for d in created["detections"]
-            ],
-            "dismissed_indices": [0, 1],
-            "grading_preset": "standard",
-            "pixels_per_inch": created["pixels_per_inch"],
-            "fabric_width_inches": created["fabric_width_inches"],
-            "inspected_length_inches": created["inspected_length_inches"],
-            "image_width": created["image_width"],
-            "image_height": created["image_height"],
-            "frames_processed": 1,
-            "media_type": "image",
-        },
-        headers={"X-User-Role": "operator"},
-    )
+    # Dismiss both detections via /api/recalculate-grade -> persisted record & analytics update
+    with caplog.at_level(logging.INFO):
+        recalc_resp = client.post(
+            "/api/recalculate-grade",
+            json={
+                "analysis_id": analysis_id,
+                "detections": [
+                    {
+                        "class_name": d["class_name"],
+                        "confidence": d["confidence"],
+                        "xyxy": d["xyxy"],
+                        "frame_index": d.get("frame_index"),
+                        "time_seconds": d.get("time_seconds"),
+                    }
+                    for d in created["detections"]
+                ],
+                "dismissed_indices": [0, 1],
+                "grading_preset": "standard",
+                "pixels_per_inch": created["pixels_per_inch"],
+                "fabric_width_inches": created["fabric_width_inches"],
+                "inspected_length_inches": created["inspected_length_inches"],
+                "image_width": created["image_width"],
+                "image_height": created["image_height"],
+                "frames_processed": 1,
+                "media_type": "image",
+            },
+            headers={"X-User-Role": "operator"},
+        )
     assert recalc_resp.status_code == 200, recalc_resp.text
 
     detail_resp = client.get(
@@ -127,8 +133,16 @@ def test_history_persists_across_analyze_recalculate_and_restart(
     assert detail["defect_breakdown_by_class"] == {}
     assert (artifacts_dir / analysis_id / "response.json").is_file()
 
+    # Analytics reflects updated recalculated result
+    analytics_after = client.get(
+        "/api/analytics", headers={"X-User-Role": "operator"}
+    ).json()
+    assert analytics_after["total_rolls_inspected"] == 1
+    assert analytics_after["average_yield_percent"] == 100.0
+    assert analytics_after["total_defects_detected"] == 0
 
-def test_roll_batch_history_filters_analytics_and_certificate_pdf(
+
+def test_roll_batch_history_filters_analytics_and_pdf_disabled(
     monkeypatch: pytest.MonkeyPatch,
     isolated_env: tuple[Path, Path],
 ) -> None:
@@ -171,6 +185,7 @@ def test_roll_batch_history_filters_analytics_and_certificate_pdf(
     assert filtered.status_code == 200
     assert filtered.json()["total"] == 1
     assert filtered.json()["items"][0]["frames_processed"] == 2
+    assert filtered.json()["items"][0]["clean_yield_percent"] > 95.0
 
     # Analytics endpoint (both /api/analytics and /analytics)
     analytics_resp = client.get("/api/analytics", headers={"X-User-Role": "manager"})
@@ -182,64 +197,34 @@ def test_roll_batch_history_filters_analytics_and_certificate_pdf(
     assert analytics["top_recurring_defect"] == "hole"
     assert len(analytics["yield_trend"]) == 1
     assert len(analytics["grade_distribution"]) == 3
-
     assert (
         client.get("/analytics", headers={"X-User-Role": "operator"}).status_code == 200
     )
 
-    # Certificate PDF generation (/api/report/certificate and /report/certificate)
-    cert_resp = client.post(
-        "/api/report/certificate",
-        json={
-            "analysis_id": analysis_id,
-            "operator_name": "Zarwan Zahid",
-            "fabric_width_inches": 64.0,
-        },
-        headers={"X-User-Role": "manager"},
-    )
-    assert cert_resp.status_code == 200
-    assert cert_resp.headers["content-type"].startswith("application/pdf")
-    assert (
-        f"FabriX-QA-Certificate-{roll_id}.pdf"
-        in cert_resp.headers["content-disposition"]
-    )
-    assert cert_resp.content.startswith(b"%PDF-1.4")
-    assert cert_resp.content.rstrip().endswith(b"%%EOF")
-    assert roll_id.encode("ascii") in cert_resp.content
-    assert b"ASTM D5430-13" in cert_resp.content
-
-    cert_root_resp = client.post(
-        "/report/certificate",
-        json={"analysis_id": analysis_id},
-        headers={"X-User-Role": "operator"},
-    )
-    assert cert_root_resp.status_code == 200
-    assert cert_root_resp.content.startswith(b"%PDF-1.4")
-
-    # Unknown ID returns 404
+    # PDF certificate generation is deferred to FYP 2 -> endpoints must NOT be exposed
     assert (
         client.post(
             "/api/report/certificate",
-            json={"analysis_id": "0" * 32},
+            json={"analysis_id": analysis_id},
+            headers={"X-User-Role": "manager"},
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            "/report/certificate",
+            json={"analysis_id": analysis_id},
             headers={"X-User-Role": "operator"},
         ).status_code
         == 404
     )
 
-    # Maintenance role cannot access inspection history, analytics, or certificates
+    # Maintenance role cannot access inspection history or analytics
     assert (
         client.get("/api/history", headers={"X-User-Role": "maintenance"}).status_code
         == 403
     )
     assert (
         client.get("/api/analytics", headers={"X-User-Role": "maintenance"}).status_code
-        == 403
-    )
-    assert (
-        client.post(
-            "/api/report/certificate",
-            json={"analysis_id": analysis_id},
-            headers={"X-User-Role": "maintenance"},
-        ).status_code
         == 403
     )

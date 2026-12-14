@@ -42,9 +42,11 @@ _ACTIVE_THRESHOLDS: dict[GradingPreset, tuple[float, float]] = {
     "standard": DEFAULT_PRESET_THRESHOLDS["standard"],
     "export_strict": DEFAULT_PRESET_THRESHOLDS["export_strict"],
 }
-_CALIBRATION_DEFAULTS: dict[str, float] = {
+_CALIBRATION_DEFAULTS: dict[str, object] = {
     "pixels_per_inch": DEFAULT_PIXELS_PER_INCH,
     "fabric_width_inches": DEFAULT_FABRIC_WIDTH_INCHES,
+    "calibration_source": "assumed_demo",
+    "calibration_verified": False,
 }
 _CONFIG_AUDIT: dict[str, str | None] = {
     "updated_by_role": None,
@@ -59,6 +61,8 @@ def reset_threshold_configuration() -> None:
         _ACTIVE_THRESHOLDS["export_strict"] = DEFAULT_PRESET_THRESHOLDS["export_strict"]
         _CALIBRATION_DEFAULTS["pixels_per_inch"] = DEFAULT_PIXELS_PER_INCH
         _CALIBRATION_DEFAULTS["fabric_width_inches"] = DEFAULT_FABRIC_WIDTH_INCHES
+        _CALIBRATION_DEFAULTS["calibration_source"] = "assumed_demo"
+        _CALIBRATION_DEFAULTS["calibration_verified"] = False
         _CONFIG_AUDIT["updated_by_role"] = None
         _CONFIG_AUDIT["updated_at"] = None
 
@@ -72,8 +76,10 @@ def get_threshold_configuration() -> ThresholdConfigResponse:
         }
         return ThresholdConfigResponse(
             presets=presets,
-            default_pixels_per_inch=_CALIBRATION_DEFAULTS["pixels_per_inch"],
-            default_fabric_width_inches=_CALIBRATION_DEFAULTS["fabric_width_inches"],
+            default_pixels_per_inch=float(_CALIBRATION_DEFAULTS["pixels_per_inch"]),  # type: ignore[arg-type]
+            default_fabric_width_inches=float(_CALIBRATION_DEFAULTS["fabric_width_inches"]),  # type: ignore[arg-type]
+            calibration_source=_CALIBRATION_DEFAULTS["calibration_source"],  # type: ignore[arg-type]
+            calibration_verified=bool(_CALIBRATION_DEFAULTS["calibration_verified"]),
             updated_by_role=_CONFIG_AUDIT["updated_by_role"],
             updated_at=_CONFIG_AUDIT["updated_at"],
         )
@@ -89,8 +95,19 @@ def update_threshold_configuration(
             float(override.grade_a_max),
             float(override.grade_b_max),
         )
-        if override.pixels_per_inch is not None:
+        if (
+            override.reference_pixels is not None
+            and override.reference_inches is not None
+        ):
+            _CALIBRATION_DEFAULTS["pixels_per_inch"] = round(
+                float(override.reference_pixels) / float(override.reference_inches), 4
+            )
+            _CALIBRATION_DEFAULTS["calibration_source"] = "ruler_calibrated"
+            _CALIBRATION_DEFAULTS["calibration_verified"] = True
+        elif override.pixels_per_inch is not None:
             _CALIBRATION_DEFAULTS["pixels_per_inch"] = float(override.pixels_per_inch)
+            _CALIBRATION_DEFAULTS["calibration_source"] = "manual_override"
+            _CALIBRATION_DEFAULTS["calibration_verified"] = False
         if override.fabric_width_inches is not None:
             _CALIBRATION_DEFAULTS["fabric_width_inches"] = float(
                 override.fabric_width_inches
@@ -104,8 +121,19 @@ def get_calibration_defaults() -> tuple[float, float]:
     """Return current default (pixels_per_inch, fabric_width_inches)."""
     with _CONFIG_LOCK:
         return (
-            _CALIBRATION_DEFAULTS["pixels_per_inch"],
-            _CALIBRATION_DEFAULTS["fabric_width_inches"],
+            float(_CALIBRATION_DEFAULTS["pixels_per_inch"]),  # type: ignore[arg-type]
+            float(_CALIBRATION_DEFAULTS["fabric_width_inches"]),  # type: ignore[arg-type]
+        )
+
+
+def get_calibration_metadata() -> (
+    tuple[Literal["assumed_demo", "manual_override", "ruler_calibrated"], bool]
+):
+    """Return current (calibration_source, calibration_verified) metadata."""
+    with _CONFIG_LOCK:
+        return (
+            _CALIBRATION_DEFAULTS["calibration_source"],  # type: ignore[return-value]
+            bool(_CALIBRATION_DEFAULTS["calibration_verified"]),
         )
 
 
@@ -191,18 +219,40 @@ def compute_clean_yield_percent(
     *,
     frames_processed: int,
     media_type: Literal["image", "video"],
+    frame_dimensions: list[tuple[int | None, int | None]] | None = None,
+    reference_width_px: float = float(DEFAULT_FRAME_WIDTH_PX),
+    reference_height_px: float = float(DEFAULT_FRAME_HEIGHT_PX),
 ) -> float:
-    """Compute Clean Yield % for single images (100% or 0%) and multi-frame videos."""
+    """Compute area-based Clean Yield % = ((Inspected Area - Defective Area) / Inspected Area) * 100."""
+    _ = media_type  # Area-based yield applies uniformly to images, roll batches, and videos
     safe_frames = max(1, frames_processed)
-    if media_type == "video" or safe_frames > 1:
-        frames_with_points = {
-            (d.frame_index if d.frame_index is not None else 0)
-            for d in active_detections
-            if d.penalty_points > 0
-        }
-        clean_frames = max(0, safe_frames - len(frames_with_points))
-        return round((clean_frames / safe_frames) * 100.0, 2)
-    return 100.0 if len(active_detections) == 0 else 0.0
+    frame_areas_px: list[float] = []
+    for frame_idx in range(safe_frames):
+        fw_px, fh_px = _resolve_frame_px(
+            frame_idx, frame_dimensions, reference_width_px, reference_height_px
+        )
+        frame_areas_px.append(max(1.0, fw_px * fh_px))
+
+    defective_area_by_frame: dict[int, float] = {}
+    for det in active_detections:
+        frame_key = det.frame_index if det.frame_index is not None else 0
+        if not 0 <= frame_key < safe_frames:
+            frame_key = 0
+        x1, y1, x2, y2 = det.xyxy
+        box_area = max(0.0, (x2 - x1) * (y2 - y1))
+        defective_area_by_frame[frame_key] = (
+            defective_area_by_frame.get(frame_key, 0.0) + box_area
+        )
+
+    total_inspected_px = sum(frame_areas_px)
+    total_defective_px = sum(
+        min(frame_areas_px[idx], defective_area_by_frame.get(idx, 0.0))
+        for idx in range(safe_frames)
+    )
+    clean_ratio = max(
+        0.0, min(1.0, (total_inspected_px - total_defective_px) / total_inspected_px)
+    )
+    return round(clean_ratio * 100.0, 2)
 
 
 def map_astm_grade(
@@ -411,7 +461,14 @@ def evaluate_roll_inspection(
         active_scored,
         frames_processed=safe_frames,
         media_type=media_type,
+        frame_dimensions=frame_dimensions,
+        reference_width_px=ref_width_px,
+        reference_height_px=ref_height_px,
     )
+    cal_source, cal_verified = get_calibration_metadata()
+    if pixels_per_inch is not None and cal_source == "assumed_demo":
+        cal_source = "manual_override"
+        cal_verified = False
     align_warn, align_msg, align_x, align_count = detect_track_alignment(active_scored)
     needs_review_count = sum(1 for d in active_scored if d.needs_review)
 
@@ -426,6 +483,8 @@ def evaluate_roll_inspection(
         pixels_per_inch=round(resolved_ppi, 4),
         fabric_width_inches=round(resolved_width_in, 4),
         inspected_length_inches=round(resolved_length_in, 4),
+        calibration_source=cal_source,
+        calibration_verified=cal_verified,
         defect_count=len(active_scored),
         needs_review_count=needs_review_count,
         clean_yield_percent=clean_yield,

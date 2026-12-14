@@ -115,6 +115,8 @@ export interface Analysis {
   pixels_per_inch: number;
   fabric_width_inches: number;
   inspected_length_inches: number;
+  calibration_source?: "assumed_demo" | "manual_override" | "ruler_calibrated";
+  calibration_verified?: boolean;
   defect_count: number;
   needs_review_count: number;
   clean_yield_percent: number;
@@ -259,9 +261,12 @@ export const PRESET_GRADE_BANDS: Record<
   ],
 };
 
-const DEFAULT_PIXELS_PER_INCH = 25.4;
 const DEFAULT_FABRIC_WIDTH_INCHES = 60.0;
 const DEFAULT_FRAME_PX = 640;
+// Assumed demo calibration: 640 px covering an assumed 60-inch roll width (~10.6667 px/in).
+const DEFAULT_PIXELS_PER_INCH = Number(
+  (DEFAULT_FRAME_PX / DEFAULT_FABRIC_WIDTH_INCHES).toFixed(4),
+);
 const MAX_POINTS_PER_FRAME = 4;
 const LOW_CONFIDENCE_CEILING = 0.45;
 const LOW_CONFIDENCE_MESSAGE =
@@ -757,12 +762,39 @@ export function recalculateAstmInspection(
   const cleanFramesCount = frameSummaries.filter(
     (item) => item.defect_count === 0,
   ).length;
-  const cleanYieldPercent =
-    mediaType === "video" || safeFrames > 1
-      ? Number(((cleanFramesCount / safeFrames) * 100.0).toFixed(2))
-      : activeDetections.length === 0
-        ? 100.0
-        : 0.0;
+  // Area-based Clean Yield % = ((Inspected Area - Defective Area) / Inspected Area) * 100
+  const frameAreasPx: number[] = [];
+  for (let frameIdx = 0; frameIdx < safeFrames; frameIdx += 1) {
+    const framePx = resolveFramePixels(
+      frameIdx,
+      options.frameDimensions,
+      refWidthPx,
+      refHeightPx,
+    );
+    frameAreasPx.push(Math.max(1, framePx.width * framePx.height));
+  }
+  const defectiveAreaByFrame = new Map<number, number>();
+  for (const item of activeDetections) {
+    const rawIdx = item.detection.frame_index ?? 0;
+    const fIdx = rawIdx >= 0 && rawIdx < safeFrames ? rawIdx : 0;
+    const [x1, y1, x2, y2] = item.detection.xyxy;
+    const boxArea = Math.max(0, (x2 - x1) * (y2 - y1));
+    defectiveAreaByFrame.set(
+      fIdx,
+      (defectiveAreaByFrame.get(fIdx) ?? 0) + boxArea,
+    );
+  }
+  const totalInspectedPx = frameAreasPx.reduce((sum, a) => sum + a, 0);
+  const totalDefectivePx = frameAreasPx.reduce(
+    (sum, area, idx) =>
+      sum + Math.min(area, defectiveAreaByFrame.get(idx) ?? 0),
+    0,
+  );
+  const cleanRatio = Math.max(
+    0,
+    Math.min(1, (totalInspectedPx - totalDefectivePx) / totalInspectedPx),
+  );
+  const cleanYieldPercent = Number((cleanRatio * 100.0).toFixed(2));
 
   const needsReviewCount = activeDetections.filter(
     (item) => item.detection.needs_review,
@@ -907,11 +939,15 @@ export function formatCleanYieldFrames(
   cleanYieldPercent: number,
   cleanFramesCount: number,
   totalFrames: number,
+  calibrationVerified = false,
 ): string {
   const yieldText = Number.isInteger(cleanYieldPercent)
     ? String(cleanYieldPercent)
     : cleanYieldPercent.toFixed(1);
-  return `${yieldText}% Clean Yield (${cleanFramesCount}/${totalFrames} Frames)`;
+  const frameTag =
+    totalFrames > 1 ? ` · ${cleanFramesCount}/${totalFrames} clean frames` : "";
+  const calTag = calibrationVerified ? "Area-Based" : "Provisional · Assumed Cal.";
+  return `${yieldText}% Clean Yield (${calTag}${frameTag})`;
 }
 
 export function formatEdgeLatency(
@@ -1081,6 +1117,12 @@ export function parseAnalysis(value: unknown): Analysis {
     inspected_length_inches: number(value.inspected_length_inches)
       ? value.inspected_length_inches
       : fallbackCalc.inspectedLengthInches,
+    calibration_source:
+      value.calibration_source === "ruler_calibrated" ||
+      value.calibration_source === "manual_override"
+        ? value.calibration_source
+        : "assumed_demo",
+    calibration_verified: Boolean(value.calibration_verified),
     defect_count: value.defect_count,
     needs_review_count: number(value.needs_review_count)
       ? value.needs_review_count
@@ -1848,7 +1890,8 @@ export async function resolveMachineReportApi(
   return parseMachineReportItem(payload);
 }
 
-// --- Roll History, Industrial Yield Analytics & Official PDF Certificate APIs ---
+// --- Roll History & Industrial Yield Analytics APIs ---
+// Note: PDF certificates and automated PDF reports are deferred to FYP 2.
 
 export interface RollHistoryItem {
   analysis_id: string;
@@ -2028,52 +2071,4 @@ export async function fetchYieldAnalytics(
     );
   }
   return payload as unknown as AnalyticsResponse;
-}
-
-export async function downloadCertificatePdf(
-  input: {
-    analysisId: string;
-    rollId?: string | null;
-    operatorName?: string | null;
-    fabricWidthInches?: number | null;
-    gradingPreset?: GradingPreset | null;
-    notes?: string | null;
-  },
-  role: UserRole = "operator",
-): Promise<void> {
-  const response = await fetch(`${API_BASE}/api/report/certificate`, {
-    method: "POST",
-    headers: buildRoleHeaders(role, { "Content-Type": "application/json" }),
-    body: JSON.stringify({
-      analysis_id: input.analysisId,
-      roll_id: input.rollId ?? null,
-      operator_name: input.operatorName ?? null,
-      fabric_width_inches: input.fabricWidthInches ?? null,
-      grading_preset: input.gradingPreset ?? null,
-      notes: input.notes ?? null,
-    }),
-  });
-  if (!response.ok) {
-    const payload: unknown = await response.json().catch(() => null);
-    throw new Error(
-      record(payload) && typeof payload.detail === "string"
-        ? payload.detail
-        : `Certificate export failed (${response.status}).`,
-    );
-  }
-  const blob = await response.blob();
-  const disposition = response.headers.get("Content-Disposition") ?? "";
-  const match = /filename="?([^";]+)"?/i.exec(disposition);
-  const filename =
-    match?.[1] ??
-    `FabriX-QA-Certificate-${input.rollId || input.analysisId.slice(0, 8)}.pdf`;
-
-  const objectUrl = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = objectUrl;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
 }

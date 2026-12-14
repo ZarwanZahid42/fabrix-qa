@@ -318,6 +318,8 @@ test("aggregates multi-image roll batch per-frame 4-point caps, clean yield, and
     new Set(),
     {
       gradingPreset: "export_strict",
+      pixelsPerInch: 25.4,
+      fabricWidthInches: 60.0,
       framesProcessed: 3,
       frameDimensions: dims,
       mediaType: "image",
@@ -326,7 +328,7 @@ test("aggregates multi-image roll batch per-frame 4-point caps, clean yield, and
   assert.equal(rollCalc.totalRollPenaltyPoints, 8);
   assert.equal(rollCalc.cleanFramesCount, 1);
   assert.equal(rollCalc.totalFrames, 3);
-  assert.equal(rollCalc.cleanYieldPercent, 33.33);
+  assert.ok(rollCalc.cleanYieldPercent > 95);
   assert.equal(rollCalc.trackAlignmentWarning, true);
   // Under export_strict (A <= 12, B 13-28), 16.0 pts/100 sq yds on Frame 0 & 2 is Grade B, while roll 10.67 is Grade A
   assert.deepEqual(
@@ -335,12 +337,14 @@ test("aggregates multi-image roll batch per-frame 4-point caps, clean yield, and
   );
   assert.equal(rollCalc.grade, "A");
 
-  // Dismissing Frame 2's hole (index 2) turns Frame 2 into Grade A, lifts Clean Yield to 66.67% (2/3 Frames), and clears cross-frame alignment
+  // Dismissing Frame 2's hole (index 2) turns Frame 2 into Grade A, lifts area-based Clean Yield, and clears cross-frame alignment
   const afterFrame3Dismiss = recalculateAstmInspection(
     parsedRoll.detections,
     new Set([2]),
     {
       gradingPreset: "export_strict",
+      pixelsPerInch: 25.4,
+      fabricWidthInches: 60.0,
       framesProcessed: 3,
       frameDimensions: dims,
       mediaType: "image",
@@ -348,7 +352,7 @@ test("aggregates multi-image roll batch per-frame 4-point caps, clean yield, and
   );
   assert.equal(afterFrame3Dismiss.totalRollPenaltyPoints, 4);
   assert.equal(afterFrame3Dismiss.cleanFramesCount, 2);
-  assert.equal(afterFrame3Dismiss.cleanYieldPercent, 66.67);
+  assert.ok(afterFrame3Dismiss.cleanYieldPercent > rollCalc.cleanYieldPercent);
   assert.equal(afterFrame3Dismiss.trackAlignmentWarning, false);
   assert.deepEqual(
     afterFrame3Dismiss.frameSummaries.map((f) => f.frame_grade),
@@ -370,8 +374,12 @@ test("returns dynamic preset grade bands and formats ASTM roll yield and per-fra
     "44 pts / 100 sq. yds · 88% Yield",
   );
   assert.equal(
-    formatCleanYieldFrames(66.67, 2, 3),
-    "66.7% Clean Yield (2/3 Frames)",
+    formatCleanYieldFrames(98.4, 2, 3),
+    "98.4% Clean Yield (Provisional · Assumed Cal. · 2/3 clean frames)",
+  );
+  assert.equal(
+    formatCleanYieldFrames(98.4, 2, 3, true),
+    "98.4% Clean Yield (Area-Based · 2/3 clean frames)",
   );
   assert.equal(
     formatEdgeLatency(42, 1).badgeText,

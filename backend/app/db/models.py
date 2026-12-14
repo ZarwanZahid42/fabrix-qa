@@ -75,7 +75,15 @@ class InspectionRollORM(Base):
     inspected_length_inches: Mapped[float] = mapped_column(
         Float, nullable=False, default=36.0
     )
-    pixels_per_inch: Mapped[float] = mapped_column(Float, nullable=False, default=25.4)
+    pixels_per_inch: Mapped[float] = mapped_column(
+        Float, nullable=False, default=10.6667
+    )
+    calibration_source: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="assumed_demo"
+    )
+    calibration_verified: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
     track_alignment_warning: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False
     )

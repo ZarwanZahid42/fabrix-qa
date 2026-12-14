@@ -662,7 +662,7 @@ def test_analyze_roll_batch_aggregation_and_recalculate(
     assert body["frames_processed"] == 3
     assert body["total_frames"] == 3
     assert body["clean_frames_count"] == 1
-    assert body["clean_yield_percent"] == 33.33
+    assert body["clean_yield_percent"] == 88.1
     assert body["raw_total_points"] == 12
     assert body["total_roll_penalty_points"] == 8
     assert body["capped_penalty_points"] == 8
@@ -702,7 +702,7 @@ def test_analyze_roll_batch_aggregation_and_recalculate(
     rec_body = recalc.json()
     assert rec_body["total_roll_penalty_points"] == 4
     assert rec_body["clean_frames_count"] == 2
-    assert rec_body["clean_yield_percent"] == 66.67
+    assert rec_body["clean_yield_percent"] > body["clean_yield_percent"]
     assert rec_body["track_alignment_warning"] is False
     assert rec_body["frame_summaries"][2]["frame_points"] == 0
     assert rec_body["frame_summaries"][2]["frame_grade"] == "A"

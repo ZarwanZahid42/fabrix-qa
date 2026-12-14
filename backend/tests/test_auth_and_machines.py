@@ -302,19 +302,20 @@ def test_auto_machine_defect_report_generation_and_resolution(
     op_headers = _login_bearer("operator@fabrix.com")
     mnt_headers = _login_bearer("maintenance@fabrix.com")
 
-    # Initial seeded machine health summary: 3 looms (LOOM-01 Healthy, LOOM-02 Warning, LOOM-03 Critical), 3 Open alerts, 1 Resolved
+    # Initial machine health summary without fake seeded faults: 3 looms all Healthy, 0 Open alerts, 0 Resolved
     initial_summary = client.get("/machines/summary", headers=mnt_headers).json()
     assert initial_summary["active_looms_monitored"] == 3
-    assert initial_summary["open_maintenance_alerts"] == 3
-    assert initial_summary["resolved_issues_count"] == 1
+    assert initial_summary["open_maintenance_alerts"] == 0
+    assert initial_summary["resolved_issues_count"] == 0
     loom_statuses = {
         loom["machine_id"]: loom["status"] for loom in initial_summary["looms"]
     }
     assert loom_statuses == {
         "LOOM-01": "Healthy",
-        "LOOM-02": "Warning",
-        "LOOM-03": "Critical",
+        "LOOM-02": "Healthy",
+        "LOOM-03": "Healthy",
     }
+    assert client.get("/machines/reports", headers=mnt_headers).json() == []
 
     # Run an inspection on LOOM-01 with two X-aligned >1 in holes -> triggers Grade C, Track Alignment Drift, and Repeated Hole Pattern on LOOM-01!
     def faulty_loom_pipeline(source: Path, directory: Path, media_type: str) -> dict:

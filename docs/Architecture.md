@@ -1,8 +1,8 @@
 # FabriX-QA Architecture
 
-**Version:** 1.11
-**State:** Target architecture plus implemented local Baseline v3 detector (warm NDJSON AI worker, agnostic NMS), OpenCV preprocessing preview, single & multi-image roll ASTM D5430-13 grading, SQLite users/machine-reports/RBAC, and upload-results workspace
-**Last updated:** 2026-12-11
+**Version:** 1.12
+**State:** Target architecture plus implemented local Baseline v3 detector (warm NDJSON AI worker, agnostic NMS), OpenCV preprocessing preview, single & multi-image roll ASTM D5430-13 grading with area-based Clean Yield % & explicit calibration provenance, SQLite users/history/machine-reports/RBAC, and `/`, `/history`, `/analytics`, `/maintenance` workspace. PDF certificates and automated PDF reports are deferred to FYP 2 and are not part of the current FYP 1 implementation.
+**Last updated:** 2026-12-12
 
 ## 1. Architectural principles
 

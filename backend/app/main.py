@@ -14,7 +14,6 @@ from app.api.auth import router as auth_router
 from app.api.grading import router as grading_router
 from app.api.history import router as history_router
 from app.api.machines import router as machines_router
-from app.api.reports import router as reports_router
 from app.db.database import init_db_and_seed
 from app.services import analysis_service
 
@@ -49,7 +48,6 @@ app.include_router(grading_router, prefix="/api")
 app.include_router(alerts_router, prefix="/api")
 app.include_router(machines_router, prefix="/api")
 app.include_router(history_router, prefix="/api")
-app.include_router(reports_router, prefix="/api")
 
 # Direct root-level routes
 app.include_router(auth_router, include_in_schema=True)
@@ -58,7 +56,6 @@ app.include_router(grading_router, include_in_schema=True)
 app.include_router(alerts_router, include_in_schema=True)
 app.include_router(machines_router, include_in_schema=True)
 app.include_router(history_router, include_in_schema=True)
-app.include_router(reports_router, include_in_schema=True)
 
 
 @app.get("/health", tags=["health"])

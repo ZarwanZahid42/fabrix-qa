@@ -36,7 +36,9 @@ class RollHistoryItem(BaseModel):
     inspected_by: str = "Shift Operator"
     fabric_width_inches: float = 60.0
     inspected_length_inches: float = 36.0
-    pixels_per_inch: float = 25.4
+    pixels_per_inch: float = 10.6667
+    calibration_source: str = "assumed_demo"
+    calibration_verified: bool = False
     track_alignment_warning: bool = False
     aligned_track_x: float | None = None
     baseline_similarity_score: float | None = None

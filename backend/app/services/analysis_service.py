@@ -411,6 +411,8 @@ def _build_warnings(
     grading_preset: GradingPreset,
     pixels_per_inch: float,
     fabric_width_inches: float,
+    calibration_source: str,
+    calibration_verified: bool,
     media_type: Literal["image", "video"],
     needs_review_count: int,
     track_alignment_warning: bool,
@@ -419,9 +421,14 @@ def _build_warnings(
     baseline_similarity_score: float | None,
     roll_frames_count: int = 1,
 ) -> list[str]:
+    cal_note = (
+        "ruler-calibrated physical scale"
+        if calibration_verified
+        else f"assumed/demo calibration ({calibration_source}; not physically verified)"
+    )
     warnings: list[str] = [
-        f"ASTM D5430-13 4-point grading ({grading_preset} preset) using {pixels_per_inch} px/in calibration and {fabric_width_inches} in width.",
-        "No detections does not prove defect-free fabric; verify camera pixel-to-inch calibration before roll certification.",
+        f"ASTM D5430-13 4-point grading ({grading_preset} preset) using {pixels_per_inch} px/in and {fabric_width_inches} in width ({cal_note}).",
+        "Physical defect sizes, normalized 100 sq. yd points, and Clean Yield % remain provisional until calibrated against a physical ruler/reference in the camera frame.",
     ]
     if roll_frames_count > 1:
         warnings.append(
@@ -510,6 +517,8 @@ def _process_single_file_unlocked(
         grading_preset=grading_preset,
         pixels_per_inch=grading.pixels_per_inch,
         fabric_width_inches=grading.fabric_width_inches,
+        calibration_source=grading.calibration_source,
+        calibration_verified=grading.calibration_verified,
         media_type=media_type,
         needs_review_count=grading.needs_review_count,
         track_alignment_warning=grading.track_alignment_warning,
@@ -797,6 +806,8 @@ def analyze_roll_uploads(
                 grading_preset=grading_preset,
                 pixels_per_inch=roll_grading.pixels_per_inch,
                 fabric_width_inches=roll_grading.fabric_width_inches,
+                calibration_source=roll_grading.calibration_source,
+                calibration_verified=roll_grading.calibration_verified,
                 media_type="image",
                 needs_review_count=roll_grading.needs_review_count,
                 track_alignment_warning=roll_grading.track_alignment_warning,

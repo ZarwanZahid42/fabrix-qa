@@ -108,7 +108,9 @@ def _ensure_sqlite_columns(engine: Engine) -> None:
                 ("warnings_json", "TEXT NOT NULL DEFAULT '[]'"),
                 ("fabric_width_inches", "FLOAT NOT NULL DEFAULT 60.0"),
                 ("inspected_length_inches", "FLOAT NOT NULL DEFAULT 36.0"),
-                ("pixels_per_inch", "FLOAT NOT NULL DEFAULT 25.4"),
+                ("pixels_per_inch", "FLOAT NOT NULL DEFAULT 10.6667"),
+                ("calibration_source", "VARCHAR(32) NOT NULL DEFAULT 'assumed_demo'"),
+                ("calibration_verified", "BOOLEAN NOT NULL DEFAULT 0"),
                 ("aligned_track_x", "FLOAT"),
                 ("baseline_similarity_score", "FLOAT"),
                 ("weave_deviation_flag", "BOOLEAN NOT NULL DEFAULT 0"),
@@ -120,6 +122,20 @@ def _ensure_sqlite_columns(engine: Engine) -> None:
                             f"ALTER TABLE inspection_rolls ADD COLUMN {col_name} {col_def}"
                         )
                     )
+        # Remove legacy seeded demo machine faults that reference nonexistent rolls
+        # while preserving any report linked to an actual persisted inspection roll.
+        report_cols = {
+            str(row[1])
+            for row in conn.execute(text("PRAGMA table_info(machine_reports)"))
+        }
+        if report_cols and roll_cols:
+            conn.execute(
+                text(
+                    "DELETE FROM machine_reports "
+                    "WHERE roll_code IN ('ROLL-2026-001', 'ROLL-2026-003', 'ROLL-2026-005') "
+                    "AND roll_code NOT IN (SELECT roll_code FROM inspection_rolls)"
+                )
+            )
 
 
 def init_db_and_seed() -> None:

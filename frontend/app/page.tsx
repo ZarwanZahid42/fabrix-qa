@@ -26,7 +26,6 @@ import {
   analyzeFile,
   analyzeRollFiles,
   computeSpatialMapPoints,
-  downloadCertificatePdf,
   formatCleanYieldFrames,
   formatDefectLabel,
   formatDensityAndYield,
@@ -149,8 +148,6 @@ export default function HomePage() {
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [savingBaseline, setSavingBaseline] = useState<boolean>(false);
   const [acknowledgingAlert, setAcknowledgingAlert] = useState<boolean>(false);
-  const [exportingCert, setExportingCert] = useState<boolean>(false);
-  const { user } = useAuth();
   const [busy, setBusy] = useState<boolean>(false);
 
   // Keyboard shortcuts: 1 Boxes, 2 Heatmap, 3 Preprocessed, 4 Original, Z Zoom
@@ -839,32 +836,6 @@ export default function HomePage() {
       );
     } finally {
       setAcknowledgingAlert(false);
-    }
-  }
-
-  async function handleExportCertificate() {
-    if (!result || exportingCert) return;
-    setExportingCert(true);
-    setError("");
-    try {
-      await downloadCertificatePdf(
-        {
-          analysisId: result.analysis_id,
-          rollId: result.roll_id ?? null,
-          operatorName: user?.full_name ?? result.inspected_by ?? null,
-          fabricWidthInches: result.fabric_width_inches,
-          gradingPreset,
-        },
-        role,
-      );
-    } catch (failure) {
-      setError(
-        failure instanceof Error
-          ? failure.message
-          : "Could not export Roll Quality Certificate PDF.",
-      );
-    } finally {
-      setExportingCert(false);
     }
   }
 
@@ -1854,14 +1825,6 @@ export default function HomePage() {
           <div className="summary-actions">
             <button
               type="button"
-              className="action-btn"
-              disabled={!result || exportingCert}
-              onClick={handleExportCertificate}
-            >
-              {exportingCert ? "Exporting PDF…" : "Export Certificate"}
-            </button>
-            <button
-              type="button"
               className={`action-btn ${approved ? "is-verified" : ""}`}
               disabled={!result}
               aria-pressed={approved}
@@ -1897,6 +1860,7 @@ export default function HomePage() {
                       recalculated.cleanYieldPercent,
                       recalculated.cleanFramesCount,
                       recalculated.totalFrames,
+                      Boolean(result.calibration_verified),
                     )} · ${gradingPreset === "export_strict" ? "Export Strict" : "Standard"}`
                   : "Normalized ASTM D5430-13 roll density & clean yield"}
               </p>
@@ -2092,7 +2056,10 @@ export default function HomePage() {
               ASTM D5430-13 calibration &amp; model provenance (
               {recalculated.pixelsPerInch} px/in ·{" "}
               {recalculated.fabricWidthInches} in width ·{" "}
-              {recalculated.totalFrames} frame
+              {result.calibration_verified
+                ? "Ruler-calibrated"
+                : "Assumed demo calibration"}{" "}
+              · {recalculated.totalFrames} frame
               {recalculated.totalFrames === 1 ? "" : "s"})
             </summary>
             <div className="provenance-drawer-body">

@@ -7,7 +7,6 @@ import { WorkspaceHeader } from "../../components/WorkspaceHeader";
 import { useWorkspace } from "../../components/WorkspaceProvider";
 import {
   API_BASE,
-  downloadCertificatePdf,
   fetchRollHistory,
   fetchRollHistoryDetail,
   formatDefectLabel,
@@ -53,7 +52,6 @@ export default function RollHistoryPage() {
   const [selectedDetail, setSelectedDetail] =
     useState<RollHistoryDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState<boolean>(false);
-  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string>("");
 
   useEffect(() => {
@@ -121,32 +119,6 @@ export default function RollHistoryPage() {
     }
   }
 
-  async function handleDownloadCert(item: RollHistoryItem) {
-    if (downloadingId) return;
-    setDownloadingId(item.analysis_id);
-    setActionError("");
-    try {
-      await downloadCertificatePdf(
-        {
-          analysisId: item.analysis_id,
-          rollId: item.roll_id,
-          operatorName: item.inspected_by,
-          fabricWidthInches: item.fabric_width_inches,
-          gradingPreset: item.preset,
-        },
-        role,
-      );
-    } catch (failure) {
-      setActionError(
-        failure instanceof Error
-          ? failure.message
-          : "Could not download PDF certificate.",
-      );
-    } finally {
-      setDownloadingId(null);
-    }
-  }
-
   const summary = historyData?.summary;
   const items = historyData?.items ?? [];
 
@@ -169,7 +141,7 @@ export default function RollHistoryPage() {
               }}
             >
               Persistent ASTM D5430-13 roll ledger synced with live false-positive
-              recalculation and PDF certificate export.
+              recalculation.
             </p>
           </div>
           <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
@@ -483,16 +455,6 @@ export default function RollHistoryPage() {
                           >
                             View Details
                           </button>
-                          <button
-                            type="button"
-                            className="action-btn"
-                            disabled={downloadingId === item.analysis_id}
-                            onClick={() => handleDownloadCert(item)}
-                          >
-                            {downloadingId === item.analysis_id
-                              ? "Exporting…"
-                              : "Download Certificate"}
-                          </button>
                         </div>
                       </td>
                     </tr>
@@ -680,26 +642,6 @@ export default function RollHistoryPage() {
                 </ul>
               </div>
             )}
-
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "flex-end",
-                gap: 10,
-                marginTop: 16,
-              }}
-            >
-              <button
-                type="button"
-                className="action-btn"
-                disabled={downloadingId === selectedDetail.analysis_id}
-                onClick={() => handleDownloadCert(selectedDetail)}
-              >
-                {downloadingId === selectedDetail.analysis_id
-                  ? "Exporting PDF…"
-                  : "Download PDF Certificate"}
-              </button>
-            </div>
           </div>
         </div>
       )}
