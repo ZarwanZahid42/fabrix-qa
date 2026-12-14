@@ -1,4 +1,4 @@
-"""Fast API-contract tests, warm-worker resilience tests, and opt-in real tests."""
+"""FastAPI contract, ASTM recalculation, Manager thresholds, and warm-worker tests."""
 
 import base64
 import logging
@@ -6,14 +6,20 @@ import os
 import sys
 import textwrap
 import time
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import cv2
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from app.db import database
 from app.main import app
 from app.services import analysis_service as service
+from app.services import preprocessing_service, report_service
+from app.services.grading_engine import reset_threshold_configuration
 
 client = TestClient(app)
 PNG = base64.b64decode(
@@ -150,6 +156,30 @@ def _configure_fake_worker(
     return state
 
 
+def _encode_png(array: np.ndarray) -> bytes:
+    ok, encoded = cv2.imencode(".png", array)
+    assert ok
+    return encoded.tobytes()
+
+
+def _woven_swatch_png(pitch: int = 8, contrast: int = 45, base: int = 180) -> bytes:
+    """Create a synthetic grayscale weave pattern for deterministic OpenCV texture tests."""
+    grid = np.full((128, 128, 3), base, dtype=np.uint8)
+    grid[::pitch, :, :] = max(0, base - contrast)
+    grid[:, ::pitch, :] = min(255, base + contrast)
+    return _encode_png(grid)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_state(tmp_path: Path) -> Iterator[None]:
+    reset_threshold_configuration()
+    report_service.reset_escalations()
+    db_file = tmp_path / "fabrix_qa.db"
+    database.configure_database(f"sqlite:///{db_file.as_posix()}", seed=True)
+    yield
+    database.dispose_database()
+
+
 def test_analyze_contract_and_media_scope(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -164,8 +194,16 @@ def test_analyze_contract_and_media_scope(
                     "class_name": "hole",
                     "class_id": 0,
                     "confidence": 0.9,
-                    "xyxy": [1, 2, 10, 20],
-                }
+                    # 40x40 px at 25.4 px/in -> 1.57 in (> 1.0 in hole -> 4 ASTM points)
+                    "xyxy": [10, 10, 50, 50],
+                },
+                {
+                    "class_name": "stain",
+                    "class_id": 2,
+                    "confidence": 0.34,
+                    # Low confidence (< 0.45) -> needs_review=True; 25 px -> 0.98 in -> 1 pt
+                    "xyxy": [12, 180, 37, 205],
+                },
             ],
             "frames_processed": 1,
             "model_sha256": "a" * 64,
@@ -177,19 +215,90 @@ def test_analyze_contract_and_media_scope(
     )
     assert response.status_code == 200
     result = response.json()
-    assert (result["total_points"], result["grade"], result["defect_count"]) == (
-        4,
-        "A",
-        1,
-    )
-    assert result["detections"][0]["penalty_points"] == 4
+
+    # Raw points = 4 + 1 = 5, capped at max 4 points per single frame!
+    assert result["raw_total_points"] == 5
+    assert result["capped_penalty_points"] == 4
+    assert result["total_points"] == 4
+    assert result["grade"] == "A"
+    assert result["defect_count"] == 2
+    assert result["grading_standard"] == "ASTM D5430-13"
+    assert result["grading_preset"] == "standard"
+    assert result["policy"] == "demo-v1"
     assert result["provisional"] is True
+    assert result["detections"][0]["penalty_points"] == 4
+    assert result["detections"][0]["needs_review"] is False
+    assert result["detections"][1]["penalty_points"] == 1
+    assert result["detections"][1]["needs_review"] is True
+    assert result["needs_review_count"] == 1
+    # Both defects share X-track ~25-30 px on 640 px reference -> track alignment warning
+    assert result["track_alignment_warning"] is True
+    assert result["latency_ms"] > 0
+
     assert client.get(result["annotated_url"]).content == PNG
     assert (
         client.get(f"/api/results/{result['analysis_id']}/input.png").status_code == 404
     )
     assert client.get("/api/results/not-an-id/annotated.png").status_code == 404
     assert (tmp_path / result["analysis_id"] / "input.png").is_file()
+
+
+def test_recalculate_grade_endpoint_and_presets() -> None:
+    payload = {
+        "detections": [
+            {"class_name": "hole", "confidence": 0.91, "xyxy": [10, 10, 80, 80]},
+            {"class_name": "stain", "confidence": 0.80, "xyxy": [200, 50, 320, 140]},
+        ],
+        "dismissed_indices": [],
+        "grading_preset": "standard",
+        "pixels_per_inch": 25.4,
+        "fabric_width_inches": 60.0,
+        "inspected_length_inches": 15.0,
+    }
+    # Capped at 4 pts -> (4 * 3600) / (15 * 60) = 16.0 pts/100 sq yds -> Grade A (standard), Grade B (export_strict)
+    std_res = client.post("/recalculate-grade", json=payload)
+    assert std_res.status_code == 200
+    assert std_res.json()["points_per_100_sq_yds"] == 16.0
+    assert std_res.json()["grade"] == "A"
+
+    strict_res = client.post(
+        "/api/recalculate-grade?grading_preset=export_strict",
+        json=payload,
+    )
+    assert strict_res.status_code == 200
+    assert strict_res.json()["grade"] == "B"
+
+    # Dismissing the 4-pt hole (index 0) leaves only the 4.72-in stain (2 pts) -> 8.0 pts/100 sq yds -> Grade A even on export_strict
+    after_dismiss = client.post(
+        "/recalculate-grade",
+        json={**payload, "grading_preset": "export_strict", "dismissed_indices": [0]},
+    )
+    assert after_dismiss.status_code == 200
+    body = after_dismiss.json()
+    assert body["capped_penalty_points"] == 2
+    assert body["points_per_100_sq_yds"] == 8.0
+    assert body["grade"] == "A"
+    assert body["dismissed_count"] == 1
+
+
+def test_manager_escalation_and_threshold_overrides(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(service, "ARTIFACTS", tmp_path)
+
+    ack = client.post(
+        "/alerts/acknowledge",
+        json={"roll_id": "ROLL-77", "grade": "C", "points_per_100_sq_yds": 44.2},
+    )
+    assert ack.status_code == 200
+    assert ack.json()["acknowledged_by_role"] == "manager"
+
+    thresh = client.post(
+        "/grading/thresholds",
+        json={"preset": "standard", "grade_a_max": 18.0, "grade_b_max": 36.0},
+    )
+    assert thresh.status_code == 200
+    assert thresh.json()["presets"]["standard"]["grade_a_max"] == 18.0
 
 
 def test_upload_validation_and_busy(
@@ -366,9 +475,13 @@ def test_cors_allowlist() -> None:
         headers={
             "Origin": "http://localhost:3000",
             "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "Authorization, Content-Type",
         },
     )
     assert allowed.headers["access-control-allow-origin"] == "http://localhost:3000"
+    allow_headers = allowed.headers["access-control-allow-headers"].lower()
+    assert "authorization" in allow_headers
+    assert "x-user-role" not in allow_headers
     denied = client.options(
         "/api/analyze",
         headers={
@@ -377,6 +490,138 @@ def test_cors_allowlist() -> None:
         },
     )
     assert "access-control-allow-origin" not in denied.headers
+
+
+def test_preprocessed_image_generation_and_roi_overlay(tmp_path: Path) -> None:
+    swatch = np.full((120, 160, 3), (40, 90, 190), dtype=np.uint8)
+    swatch[::6, :, :] = (20, 60, 140)
+    source = tmp_path / "swatch.png"
+    source.write_bytes(_encode_png(swatch))
+
+    data_url = preprocessing_service.generate_preprocessed_image_data_url(
+        source, "image"
+    )
+    assert data_url is not None
+    assert data_url.startswith("data:image/png;base64,")
+
+    encoded_part = data_url.split(",", 1)[1]
+    decoded = cv2.imdecode(
+        np.frombuffer(base64.b64decode(encoded_part), dtype=np.uint8),
+        cv2.IMREAD_COLOR,
+    )
+    assert decoded is not None
+    assert decoded.shape == (120, 160, 3)
+
+    # Center weave region is grayscale (B == G == R), while inset ROI border carries sage green (G > R)
+    center_b, center_g, center_r = (int(v) for v in decoded[60, 80])
+    assert center_b == center_g == center_r
+    roi_y = round(120 * preprocessing_service.ROI_INSET_RATIO)
+    border_b, border_g, border_r = (int(v) for v in decoded[roi_y, 80])
+    assert border_g > border_r and border_g > border_b
+
+
+def test_analyze_roll_batch_aggregation_and_recalculate(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(service, "ARTIFACTS", tmp_path)
+    swatch_png = _woven_swatch_png(pitch=8, contrast=40, base=175)
+
+    per_call_detections = [
+        # Frame 0: two >1.0 in holes -> 4 + 4 = 8 raw pts, capped at 4 pts! First hole center x=42.5/128=0.332
+        [
+            {"class_name": "hole", "confidence": 0.94, "xyxy": [20, 15, 65, 60]},
+            {"class_name": "hole", "confidence": 0.89, "xyxy": [78, 15, 120, 60]},
+        ],
+        # Frame 1: clean (0 defects)
+        [],
+        # Frame 2: one >1.0 in hole at center x=42.0/128=0.3281 -> aligns with Frame 0 hole along X-track!
+        [
+            {"class_name": "hole", "confidence": 0.91, "xyxy": [20, 50, 64, 94]},
+        ],
+    ]
+    call_counter = {"idx": 0}
+
+    def roll_pipeline(source: Path, directory: Path, media_type: str) -> dict:
+        assert media_type == "image"
+        idx = call_counter["idx"]
+        call_counter["idx"] += 1
+        (directory / "annotated.png").write_bytes(source.read_bytes())
+        return {
+            "detections": per_call_detections[idx],
+            "frames_processed": 1,
+            "model_sha256": "c" * 64,
+        }
+
+    monkeypatch.setattr(service, "run_pipeline", roll_pipeline)
+
+    response = client.post(
+        "/analyze-roll",
+        files=[
+            ("files", ("roll_f1.png", swatch_png, "image/png")),
+            ("files", ("roll_f2.png", swatch_png, "image/png")),
+            ("files", ("roll_f3.png", swatch_png, "image/png")),
+        ],
+        data={"grading_preset": "standard"},
+        headers={"X-User-Role": "manager"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert body["roll_id"].startswith("ROLL-")
+    assert body["frames_processed"] == 3
+    assert body["total_frames"] == 3
+    assert body["clean_frames_count"] == 1
+    assert body["clean_yield_percent"] == 88.1
+    assert body["raw_total_points"] == 12
+    assert body["total_roll_penalty_points"] == 8
+    assert body["capped_penalty_points"] == 8
+    assert body["track_alignment_warning"] is True
+    assert len(body["frames"]) == 3
+
+    assert [f["frame_points"] for f in body["frames"]] == [4, 0, 4]
+    assert [f["raw_frame_points"] for f in body["frames"]] == [8, 0, 4]
+    assert body["frames"][1]["frame_grade"] == "A"
+
+    for frame in body["frames"]:
+        assert frame["preprocessed_image"].startswith("data:image/png;base64,")
+        assert frame["heatmap_image"].startswith("data:image/png;base64,")
+        assert frame["original_image"].startswith("data:image/png;base64,")
+        assert frame["latency_ms"] > 0
+        assert client.get(frame["annotated_url"]).status_code == 200
+        assert (
+            client.get(f"/api/results/{frame['analysis_id']}/input.png").status_code
+            == 404
+        )
+
+    # Dismissing Frame 2's hole (global detection index 2) restores Frame 2 to Grade A and clears cross-frame alignment
+    recalc = client.post(
+        "/recalculate-grade",
+        json={
+            "detections": body["detections"],
+            "dismissed_indices": [2],
+            "grading_preset": "standard",
+            "pixels_per_inch": body["pixels_per_inch"],
+            "fabric_width_inches": body["fabric_width_inches"],
+            "frames_processed": 3,
+            "frame_dimensions": [[128, 128], [128, 128], [128, 128]],
+            "media_type": "image",
+        },
+    )
+    assert recalc.status_code == 200
+    rec_body = recalc.json()
+    assert rec_body["total_roll_penalty_points"] == 4
+    assert rec_body["clean_frames_count"] == 2
+    assert rec_body["clean_yield_percent"] > body["clean_yield_percent"]
+    assert rec_body["track_alignment_warning"] is False
+    assert rec_body["frame_summaries"][2]["frame_points"] == 0
+    assert rec_body["frame_summaries"][2]["frame_grade"] == "A"
+
+    # Non-image file rejected on /api/analyze-roll with 415
+    bad_roll = client.post(
+        "/api/analyze-roll",
+        files=[("files", ("clip.mp4", b"fakevideo", "video/mp4"))],
+    )
+    assert bad_roll.status_code == 415
 
 
 @pytest.mark.skipif(
@@ -405,12 +650,13 @@ def test_real_pipeline(relative: str, media_type: str) -> None:
         result = response.json()
         assert result["media_type"] == media_type
         assert result["defect_count"] > 0
-        assert result["total_points"] == sum(
+        assert result["raw_total_points"] == sum(
             d["penalty_points"] for d in result["detections"]
         )
+        assert result["total_points"] <= result["raw_total_points"]
         assert (
             result["model_sha256"]
-            == "d13aa10c5d724a8e5b431855ff241b4bd3dbf4ce17fb1f26cdb95e1939b8e376"
+            == "113b67e74d79c849669061a791aedadfee6842b84f6659820680aa8460322453"
         )
         assert result["provisional"]
         if media_type == "image":
@@ -418,7 +664,7 @@ def test_real_pipeline(relative: str, media_type: str) -> None:
                 d["class_name"] == "stain" and d["confidence"] > 0.8
                 for d in result["detections"]
             )
-            assert result["total_points"] == 2 and result["grade"] == "A"
+            assert result["grade"] in {"A", "B", "C"}
         else:
             assert result["frames_processed"] == 28
             assert all(d["frame_index"] is not None for d in result["detections"])

@@ -1,8 +1,8 @@
 # FabriX-QA Architecture
 
-**Version:** 1.9
-**State:** Target architecture plus implemented local detector/grading/upload-results prototype (warm NDJSON AI worker) and v3 dataset/evaluation preparation tooling
-**Last updated:** 2026-12-01
+**Version:** 1.12
+**State:** Target architecture plus implemented local Baseline v3 detector (warm NDJSON AI worker, agnostic NMS), OpenCV preprocessing preview, single & multi-image roll ASTM D5430-13 grading with area-based Clean Yield % & explicit calibration provenance, SQLite users/history/machine-reports/RBAC, and `/`, `/history`, `/analytics`, `/maintenance` workspace. PDF certificates and automated PDF reports are deferred to FYP 2 and are not part of the current FYP 1 implementation.
+**Last updated:** 2026-12-12
 
 ## 1. Architectural principles
 
@@ -42,53 +42,38 @@ FastAPI application (single backend)
                Tailwind CSS + Recharts
 ```
 
-### Implemented local-demo path (updated 2026-12-01)
+### Implemented local-demo path (2026-09-13)
 
 Next.js `/` → multipart `POST /api/analyze` → FastAPI sync threadpool handler →
-one lazy persistent warm NDJSON CLI subprocess using `ai/venv` (`--worker` over
-`stdin`/`stdout`) → shared `FabricDetector` / file-video processor → typed
-observations → provisional grading → JSON + restricted annotated-media GET →
-browser results. There is still only one HTTP backend, and `backend/venv` and
-`ai/venv` remain strictly separate with no added dependencies or network queue.
+private CLI subprocess using `ai/venv` → shared `FabricDetector` / file-video
+processor → typed observations → provisional grading → JSON + restricted
+annotated-media GET → browser results. There is still only one HTTP backend.
+The subprocess preserves the already separate backend/AI dependencies; it is
+not a queue or microservice and loads the checkpoint once per request.
 
-The warm worker loads native libraries (`numpy`, `cv2`, `torch`, `torchvision`,
-`ultralytics`) and `ai/models/best.pt` once on startup with 3 bounded startup
-retries, automatic restart on unexpected worker exit, a 120-second per-job
-timeout (which kills and resets a hung worker), and clean FastAPI lifespan
-shutdown. Note that Windows `WinError 4551` (Application Control / Smart App
-Control blocking native `.pyd`/`.dll` loads) is an **OS-level policy block**:
-keeping a warm worker with startup retries reduces cold-import exposure from
-once per upload to once per worker start, **but does not remove the OS-level
-block itself** (persistent startup blocks surface `HTTP 503` with `request_id`).
-
-One process-local lock with a bounded 15-second wait (`409` when busy),
-`InputValidationError` separation (`422` for user-input media errors vs `500`
-with server-logged `request_id` for internal errors), `1e-3` px float boundary
-clamping, and bounded uploads/videos limit the demo. Run one backend worker on
-loopback only. Artifacts are stored in ignored `artifacts/demo/{uuid}/` with
-startup cleanup of `{uuid}` folders older than 24 hours; only completed
-PNG/VP8-WebM outputs are published. No database, auth, tracking, or live
-WebSockets are implemented. `Demo.md` is the API/limits/runbook reference.
-Production edge placement, concurrency and persistence remain open, not decided
-by this demo.
+One process-local nonblocking lock, 120-second subprocess timeout and bounded
+uploads/videos limit the demo. Run one backend worker on loopback only. Artifacts
+are retained in ignored `artifacts/demo/{uuid}/`; only completed PNG/VP8-WebM
+outputs are published. No database, auth, tracking, live WebSockets or retention
+automation is implemented. `Demo.md` is the API/limits/runbook reference. Production
+edge placement, concurrency and persistence remain open, not decided by this demo.
 
 ## 3. Repository boundaries
 
 | Path | Responsibility | Foundation state |
 |---|---|---|
 | `frontend/` | Next.js website; future role dashboards/charts/WebSockets | Single-page upload/results demo; other routes remain placeholders |
-| `backend/app/api/` | REST routers | Analyze upload and restricted annotated-media routes implemented |
-| `backend/app/core/` | Settings, persistence lifecycle, JWT/RBAC primitives | Purpose-only placeholders |
+| `backend/app/api/` | REST routers | Single & roll-batch upload analysis (`/api/analyze`, `/analyze-roll`), annotated media, `/recalculate-grade`, `/grading/thresholds`, `/baseline/golden`, `/alerts/acknowledge`, and `/report/certificate` implemented |
+| `backend/app/core/` | Settings, persistence lifecycle, JWT/RBAC primitives | Calibration/preset defaults (`config.py`) and `X-User-Role` demo RBAC (`security.py`) implemented; DB/JWT pending |
 | `backend/app/models/` | PostgreSQL ORM models | Purpose-only placeholders |
-| `backend/app/schemas/` | Pydantic boundary contracts | Typed detector/grading/analysis demo contracts; product contracts pending |
-| `backend/app/services/` | Grading, yield, notifications, reports | Provisional demo grading and subprocess orchestration; other services placeholders |
+| `backend/app/schemas/` | Pydantic boundary contracts | Single & roll-batch ASTM D5430-13 grading, recalculation, Golden Sample, escalation, and Roll Quality Certificate contracts |
+| `backend/app/services/` | Grading, yield, notifications, reports | ASTM D5430-13 single & roll-batch grading engine, OpenCV `Preprocessed` ROI preview generator, OpenCV Golden Sample store, subprocess orchestration, and certificate compiler; notifications remain placeholders |
 | `backend/app/websockets/` | Authenticated live-event connections | Purpose-only placeholders |
 | `ai/datasets/` | Dataset instructions/manifests; raw and processed data are ignored | Five local sources audited; separate semantic and anomaly outputs |
-| `ai/evaluation/` | Offline checkpoint evaluation, confusion matrices, and per-source breakdown | `confusion_matrix.py` implemented (`val` default, opt-in `--include-test`, outputs under ignored `artifacts/`) |
 | `ai/training/` | Reproducible model training entry points | Colab notebook and offline tests; local runners remain placeholders |
 | `ai/inference/` | Detector entry point; future fused inference and heatmaps | Shared prototype detector, image CLI and real/mock verification; fusion/heatmaps still placeholders |
-| `ai/models/` | Model documentation; weights are ignored | Supplied v2 best.pt, validation JSON and model card |
-| `ai/preprocessing/` | Offline annotation conversion, letterboxing, augmentation, source audit, and verification | Config-driven dataset builder (`SOURCE_REGISTRY`), MVTec physical remap, `audit_sources.py`, weak-free balanced `detector_train.txt`, and 27 regression tests; live ROI integration remains a placeholder |
+| `ai/models/` | Model documentation; weights are ignored | Baseline v3 `best.pt` (`v2` retained locally as `best_v2.pt`), legacy v2 validation JSON, and v3 model card |
+| `ai/preprocessing/` | Offline annotation conversion, letterboxing, augmentation, source audit, and verification | Config-driven dataset builder (`SOURCE_REGISTRY`), seeded OpenCV/NumPy transforms (`albumentations` removed), MVTec physical remap, `audit_sources.py`, weak-free balanced `detector_train.txt`, and 27 regression tests; live ROI integration remains a placeholder |
 | `edge/` | Frame processing and future camera/ROI integration | Every-frame file-video annotation implemented; live camera/ROI still placeholders |
 | `docker/` | Local Compose topology and database init hooks | Infrastructure scaffold |
 | `docs/` | Living product, architecture, rules, phases, design, memory | Initial baseline |
@@ -102,7 +87,8 @@ by this demo.
 Prototype image/frame inference enforces the checkpoint's exact nine-name map,
 uses BGR arrays and 640-square letterboxing, and exposes original-image pixel boxes,
 confidence and model SHA-256. It is not yet the versioned production/fusion event
-contract. CPU is the portable default; confidence 0.25 and IoU 0.7 are uncalibrated
+contract. CPU is the portable default; confidence 0.25, IoU 0.7, and class-agnostic NMS
+(`agnostic_nms=True`, preventing overlapping per-class `weave_error`/`hole` boxes on one defect) are uncalibrated
 prototype settings. Missing weights fail without a pretrained fallback. No live
 AITEX tiling/merge strategy is implemented, so wide-strip inference still needs
 ROI/tiling validation. See `ai/models/README.md` for commands and measured limits.
@@ -120,14 +106,15 @@ A frame contract should contain frame ID, capture time, line/camera/roll IDs, RO
 
 The CNN architecture, heatmap technique, and fusion rule remain open until dataset experiments. Training and inference transforms must share a versioned contract.
 
-### 4.2.1 Implemented offline dataset preparation and evaluation
+### 4.2.1 Implemented offline dataset preparation
 
 The user authorized dataset preparation before the rest of Requirements & Design
 is complete. `ai/preprocessing/build_dataset.py` uses a declarative `SOURCE_REGISTRY`
 (`--extra-sources`) with adapters for folder-classified, YOLO-box, AITEX-mask,
 ZJU-XML, and MVTec-subtype sources, validates and hashes source pixels/annotations,
 groups exact duplicates before an 80/10/10 source-image split, prepares 640x640
-inputs, and applies seeded training-only Albumentations transforms. AITEX alone
+inputs, and applies seeded training-only OpenCV/NumPy transforms (`albumentations`
+was removed after Windows Application Control blocked its `stringzilla` binary). AITEX alone
 uses native 256x256 tiles with stride 192, positive-mask coverage and capped
 sampled backgrounds. Tile coordinates and copies inherit the strip's split;
 other sources retain their existing full-image transforms. The planned CC0 Kaggle
@@ -135,24 +122,8 @@ Fabric Stain Dataset (`priemshpathirana`) has not been downloaded yet, so extra
 source adapters have only been verified against stand-in unit-test fixtures. This
 is offline tooling, not live inference.
 
-For v3 dataset builds (into a fresh output directory; legacy `processed/` was left
-untouched), `data.yaml` sets `train: detector_train.txt`, which excludes `rmshashi`
-`weak_full_image` labels and `classification_only` strips while retaining `rmshashi`
-in `classification_{train,val,test}.jsonl`. `detector_train.txt` also caps per-class
-counts to `ceil(min_populated_priority * max_class_multiple)` (default `2.0`),
-preferring real unaugmented originals first and interleaving round-robin across
-sources (`detector-train-balance.json`). MVTec `carpet`/`grid` subtypes map to
-their physical classes (`thread -> weave_error`, `hole -> hole`,
-`metal_contamination`/`glue -> foreign_object`, `color -> stain`), while `cut`,
-`bent`, and `broken` default to detector exclusion (`--mvtec-map`, retained in
-`source-manifest.jsonl`), leaving **`pattern_break` with zero real samples** until
-a printed-pattern source is added. `ai/preprocessing/audit_sources.py` checks
-cross-source exact `pixel_sha256` duplicates and enforces minimum independent
-source diversity (`--min-sources`). `ai/evaluation/confusion_matrix.py` computes
-offline `val` (and opt-in `--include-test`, never `train`) per-class and per-source
-confusion matrices, P/R/F1, and 101-point AP50/AP50-95 into ignored `artifacts/`.
-
-`processed/anomaly/data.yaml` serves ZJU binary localization;
+`processed/data.yaml` serves the semantic detector (rmshashi, AITEX, TILDA,
+MVTec carpet/grid). `processed/anomaly/data.yaml` serves ZJU binary localization;
 Native ZJU data is excluded from semantic detector/classifier training. Explicitly
 tagged procedural derivatives may use original ZJU normal training backgrounds;
 their semantic label comes from the inserted defect, not ZJU's binary annotation.
@@ -182,55 +153,56 @@ Stable taxonomy, original source labels, researched mappings, annotation repair
 decisions and output verification are documented in `ai/datasets/README.md`.
 The dataset taxonomy includes foreign_object, crease and edge_damage alongside
 the four product categories; no automatic production grading policy for these
-extra categories is implemented. In the pre-v3 build, MVTec subtypes acted as a
-coarse `pattern_break` proxy; in v3 builds, MVTec maps to physical defect classes
-and `pattern_break` has zero real samples until printed-pattern data is added.
+extra categories is implemented. MVTec pattern_break is a texture-anomaly proxy.
 Raw SHA-256, decoded-pixel SHA-256, annotation hashes, native split metadata,
 parent IDs, split membership, transforms and augmentation seeds remain in the
 ignored manifests. No raw data or models are committed.
 
 Exact duplicate isolation does not prove unseen-roll generalization. Custom
 splits are not official ZJU/MVTec benchmark splits. Full-image rmshashi labels
-are weak localization and are excluded from v3 `detector_train.txt` while retained
-for classification manifests. AITEX tiling now avoids full-strip detail loss, but
+are weak localization. AITEX tiling now avoids full-strip detail loss, but
 overlapping tiles are correlated, rare classes remain sparse, and curated
 negative sampling changes evaluation prevalence. These limitations must inform
 subsequent training experiments and reported metrics; tiling is not a measured
 accuracy improvement yet.
 
-### 4.2.2 Manual Colab training workflow (v2 prototype supplied; v3 candidate notebook ready)
+### 4.2.2 Manual Colab training workflow (Baseline v3 adopted)
 
 `ai/training/colab_train_yolo.ipynb` remains the baseline training entry point.
 It installs standard Ultralytics 8.4.133 and PyYAML 6.0.3 in Colab while retaining
 the runtime's CUDA PyTorch/torchvision stack; local headless/CPU requirements are
 not installed into Colab. No local dependency graph changes are required.
 The notebook extracts a user-supplied Drive ZIP to local runtime storage,
-validates semantic labels and manifest/split provenance, supports v3
-`train: detector_train.txt` (rejecting any `weak_full_image` leakage and writing
-a resolved `detector_train_colab.txt` runtime list) alongside legacy
-`train: images/train`, and writes a separate runtime YAML without changing data.
+validates semantic labels and manifest/split provenance, and writes a separate
+runtime YAML to replace the original Windows dataset path without changing data.
 It preserves all nine stable IDs and prints absent classes as such.
 
-COCO-pretrained YOLOv8n fine-tunes on the configured semantic training list,
-selecting checkpoints on validation only. Test data is inventoried, not evaluated
-or tuned against. Run-specific checkpoints, `run_metadata.json`, `results.csv`,
-`args.yaml`, `pip-freeze.txt`, and `validation_metrics.json` persist on Drive and
-have their exact Drive paths verified and printed in the final export cell, which
-also copies the best checkpoint to top-level `FabriX-QA/best.pt` while preserving
-any prior copy. Local `train_yolo.py` intentionally remains comment-only until a
-local/automated runner is requested. Notebook preflight checks are not GPU
-execution, measured accuracy or a trained artifact. The notebook standardizes the
-Drive ZIP variable as `DATASET_ZIP_PATH`, labels new runs `baseline_v3_...`
-(`notebook_dataset_as_of: "2026-12-01"`), and leaves AMP (`amp=True`) and `AdamW`
-optimizer settings unchanged rather than asserting a guessed stability fix.
+COCO-pretrained YOLOv8n fine-tunes on all semantic train images (including
+disclosed synthetic and weak-label samples), selecting checkpoints on validation
+only. Test data is inventoried, not evaluated or tuned against. Run-specific
+checkpoints, configuration, hashes, runtime versions and metrics persist on Drive;
+the export cell also copies the best checkpoint to the requested top-level
+`FabriX-QA/best.pt`, preserving any prior copy. Local `train_yolo.py` intentionally
+remains comment-only until a local/automated runner is requested. Notebook
+preflight checks are not GPU execution, measured accuracy or a trained artifact.
+Zarwan reports v1 completion with intermittent infinite box loss; actual run
+artifacts and a GPU reproduction remain needed to diagnose it. The notebook
+standardizes the Drive ZIP variable as `DATASET_ZIP_PATH`, labels new runs v2,
+and leaves AMP/optimizer settings unchanged rather than asserting a guessed fix.
 
-On 2026-09-13, Zarwan supplied v2 best.pt and its validation JSON; the model is
-adopted for prototype development after real image/file-video smoke verification.
-Exact supplied validation mAP50 is 0.7397368457536011 and mAP50-95 is
-0.46414946906810284. The checkpoint's stale v1 run name, slightly different
-embedded metrics and missing training-manifest hash remain explicit provenance
-gaps in the model card. Training completion does not resolve the historical loss
-diagnosis or certify unseen-roll accuracy, rare edge performance or live FPS.
+On 2026-12-06, YOLOv8n Baseline v3 (`baseline_v3_20261206T070917Z_dba3282a`, trained
+in Colab on `ai/datasets/processed_v3` with early stopping at epoch 35/80) was
+adopted as `ai/models/best.pt` (`SHA-256 113b67e74d79c849669061a791aedadfee6842b84f6659820680aa8460322453`),
+with the earlier 2026-09-13 v2 checkpoint kept locally as `ai/models/best_v2.pt`.
+On `processed_v3` `val` (`206` images), Ultralytics reports `mAP50 = 0.389`,
+`mAP50-95 = 0.251` (`confusion_matrix.py` at `conf = 0.25`, `IoU = 0.5`: macro
+`mAP50 = 0.411`, `mAP50-95 = 0.273`), improving localized per-source `mAP50` across
+`MVTec` (`0.00 -> 0.51`), `TILDA` (`0.74 -> 0.77`), and `AITEX` (`0.46 -> 0.49`)
+while `rmshashi` drops `0.92 -> 0.00` because its weak whole-image boxes were
+excluded from v3 training. `pattern_break` has zero real samples in v3 and is
+unsupported by the detector (the autoencoder anomaly track is planned). Image-level
+splits, small validation sets (`AITEX` `31` images, rare classes `2–3` boxes), and
+untested roll-held-out/live-FPS conditions remain explicit limits in `ai/models/README.md`.
 
 ### 4.3 FastAPI backend
 

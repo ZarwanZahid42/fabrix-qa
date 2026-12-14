@@ -1,7 +1,7 @@
 # FabriX-QA Development Phases
 
-**Last updated:** 2026-12-02
-**Current state:** Prototype v2 detector, persistent warm NDJSON AI worker, Warm Linen & Terracotta single-page inspection workspace, and v3 dataset/evaluation/Colab preparation tooling (Tasks 1–7) implemented and verified locally; v3 dataset rebuild, extra stain/printed-pattern data acquisition, retraining, full phase exit gates, and Phase 1 product decisions remain open
+**Last updated:** 2026-12-12
+**Current state:** Baseline v3 YOLOv8n detector (`ai/models/best.pt`, trained in Colab on `processed_v3`, agnostic NMS enabled), persistent warm NDJSON AI worker, OpenCV `Preprocessed` ROI preview, single & multi-image roll ASTM D5430-13 4-point grading (`POST /analyze-roll`), area-based Clean Yield %, explicit calibration provenance (`assumed_demo` `10.6667 px/in` + `ruler_calibrated` override), persistent SQLite Roll History (`GET /api/history`), Industrial Yield Analytics (`GET /api/analytics`), OpenCV Golden Sample baseline, SQLite users & machine defect reports (`/maintenance`, fake seeded faults removed), Argon2id + PyJWT 3-role RBAC, and Warm Linen & Terracotta Next.js workspace (`/`, `/history`, `/analytics`, `/maintenance`) verified locally. PDF certificates and automated PDF reports are deferred to FYP 2 and are not part of the current FYP 1 implementation. `pattern_break` autoencoder track, video deduplication, email/SMS alerts, and physical ruler calibration remain open.
 **Legend:** `[ ]` not complete, `[x]` complete
 
 A checkbox is complete only when its artifact exists, relevant verification passes, and Memory plus affected docs reflect reality.
@@ -55,7 +55,7 @@ A checkbox is complete only when its artifact exists, relevant verification pass
 - [x] Create source/output manifests, checksums, researched taxonomy, attribution references, documented rights gaps, and reproducible preparation instructions for the approved academic dataset copies.
 - [ ] Complete source license/version archival; do not infer commercial rights from preprocessing approval.
 - [x] Implement annotation conversion and validation, including source-specific mask handling and documented TILDA reconciliation.
-- [x] Implement offline 640x640 letterboxing and synchronized Albumentations transforms; preserve thin positive masks during downsampling.
+- [x] Implement offline 640x640 letterboxing and synchronized training-only transforms (originally Albumentations; replaced on 2026-12-05 with seeded pure OpenCV/NumPy augmentation in `build_dataset.py` and removed from `ai/requirements.txt` because Windows Application Control blocked `stringzilla`); preserve thin positive masks during downsampling.
 - [x] Implement and validate AITEX-only 256x256 overlapping tiles, source-grouped splits, mask-derived local boxes and capped background sampling; retain unknown-localization strips as classification-only.
 - [ ] Implement live ROI integration and evaluate the tiled input protocol's accuracy before making model-quality claims.
 - [x] Add deterministic source-image splits and exact-duplicate/parent leakage checks.
@@ -69,7 +69,8 @@ A checkbox is complete only when its artifact exists, relevant verification pass
 - [x] Implement shared checkpoint-backed image inference and annotated local file-video processing; verify actual boxes visually, frame accounting/FPS and five boundary/IO tests.
 - [x] Implement and verify disclosed train-only synthetic crease/edge_damage/foreign_object augmentation: 390 tagged examples, exact insertion-mask YOLO boxes, real-data/held-out preservation checks, configurable reproducible quotas and 19 passing preprocessing regression tests. See Memory and dataset README for counts and verification scope.
 - [x] Implement v3 dataset/evaluation preparation tooling and Colab v3 notebook (Tasks 1–6): offline per-class/per-source confusion-matrix evaluator (`ai/evaluation/confusion_matrix.py`), MVTec physical-subtype remap with configurable `cut`/`bent`/`broken` detector exclusion (leaving `pattern_break` with zero real samples), config-driven `SOURCE_REGISTRY` (`--extra-sources`, tested on stand-in fixtures because Kaggle Fabric Stain Dataset is not yet downloaded), cross-source exact-duplicate and diversity auditor (`ai/preprocessing/audit_sources.py`), `rmshashi` weak-box detector exclusion plus class-balance caps (`detector_train.txt`), and `colab_train_yolo.ipynb` v3 candidate (`baseline_v3_` run naming, `detector_train.txt` support, AMP/AdamW unchanged, Drive provenance file checks/printing); pass 35 offline AI unit tests (`1` evaluation + `27` preprocessing + `7` notebook), Ruff, and Black. No v3 dataset rebuild, retraining, or accuracy improvement is claimed yet.
-- [ ] Rebuild the v3 dataset into a fresh output directory (optionally after downloading vetted stain and printed-pattern sources), run v3 Colab training, and compare a real-only strong-label baseline against a controlled synthetic-augmentation ablation on identical real held-out sets; disclose proxy/domain bias and scarce independent rare-class evidence.
+- [x] Rebuild the v3 dataset into `ai/datasets/processed_v3`, train YOLOv8n Baseline v3 in Colab (`baseline_v3_20261206T070917Z_dba3282a`, early stopping at epoch 35/80), adopt it as `ai/models/best.pt` (`SHA-256 113b67e74d79c849669061a791aedadfee6842b84f6659820680aa8460322453`, keeping v2 as `ai/models/best_v2.pt`), and record Ultralytics plus `confusion_matrix.py` per-class/per-source validation results (`206` val images: Ultralytics `mAP50 0.389`, `mAP50-95 0.251`; evaluator at `conf 0.25, IoU 0.5` macro `mAP50 0.411`, `mAP50-95 0.273`; per-source `MVTec 0.00->0.51`, `TILDA 0.74->0.77`, `AITEX 0.46->0.49`, `rmshashi 0.92->0.00` weak-box artifact; `pattern_break` has zero real samples and is unsupported pending the autoencoder track; image-level splits, small val counts, no unseen-roll claim).
+- [ ] Compare a real-only strong-label baseline against a controlled synthetic-augmentation ablation on identical real held-out sets (and evaluate optional extra stain/printed-pattern sources); disclose proxy/domain bias and scarce independent rare-class evidence.
 - [ ] Select and train the CNN classifier architecture.
 - [ ] Train and calibrate the convolutional autoencoder anomaly model.
 - [ ] Select and validate the heatmap/localization method.
@@ -87,9 +88,8 @@ A checkbox is complete only when its artifact exists, relevant verification pass
 
 **Goal:** process bounded live/recorded streams, persist evidence, and calculate auditable roll outcomes.
 
-- [x] Implement deterministic provisional class-based grading, zero-input/combination/boundary/invalid-input tests; keep genuine four-point and normalized grades below pending.
+- [x] Implement ASTM D5430-13 4-point size/hole scoring, max-4-points-per-frame/yard cap, multi-image roll batch aggregation (`POST /analyze-roll`), OpenCV `Preprocessed` grayscale+CLAHE+ROI preview, 100 sq. yds normalization, `standard`/`export_strict` presets, `/recalculate-grade`, Clean Yield %, cross-frame X-track alignment warning, OpenCV Golden Sample baseline, `X-User-Role` demo RBAC, and `/report/certificate` with 35 passing fast backend tests; physical camera-rig calibration and DB persistence remain pending.
 - [x] Implement synchronous `POST /api/analyze` through the separate AI environment, real image/video annotation, bounded input handling, typed results and restricted annotated-media URLs; verify actual checkpoint integration.
-- [x] Harden local `POST /api/analyze` upload reliability (Task 7): lazy persistent warm NDJSON AI worker (`--worker`) serialized under a 15-second lock wait (`409` on timeout), 3-attempt startup retry distinguishing OS-level Windows `WinError 4551` / Application Control blocks (`503`, reduced cold-import exposure rather than removed OS policy) from internal errors (`500` with `request_id`), crash auto-restart, `120s` per-job timeout reset, clean lifespan shutdown, 24h startup `artifacts/demo/<uuid>` cleanup, `1e-3` px float box clamping, and `InputValidationError` (`422`); pass 29 backend real-mode tests (including 20 sequential + 5 concurrent same-image uploads) and 7 AI inference tests.
 
 - [ ] Implement source lifecycle, reconnect, timestamps, frame IDs, and bounded backpressure.
 - [ ] Implement ROI selection, validation, coordinate transforms, and persistence.
@@ -114,8 +114,8 @@ A checkbox is complete only when its artifact exists, relevant verification pass
 
 **Goal:** deliver the role-gated website workflow from live monitoring through reports.
 
-- [x] Build and browser-verify the separately authorized single-page local demo (updated with the Warm Linen & Terracotta light/dark inspection workspace): file upload with thumbnail/dimension preview, 3-step progress checklist, real annotated image/playable video, `Boxes`/`Heatmap`/`Original` + `Zoom 1.5x` views, dismissible false-positive defect pills with `Undo` and live `demo-v1` grade recalculation, 2D spatial defect map, operator approval/export, session history strip, keyboard shortcuts, and loading/error/empty states; no login or multi-route navigation.
-- [x] Add typed runtime response parsing, live recalculation/spatial-map/export helpers, non-JSON error guarding, file-input re-selection reset, in-flight button disablement, and 7 local contract/recalculation/fetch tests (`tests/analysis.test.mjs`) for this demo; pass frontend lint/build. This does not complete production role-based E2E coverage below.
+- [x] Build and browser-verify the separately authorized single-page local demo: file upload, real annotated image/playable video, detection/confidence table, provisional grade, class breakdown and loading/error/empty states; no login or navigation.
+- [x] Add typed runtime response parsing and local contract tests for this demo; pass frontend lint/build. This does not complete production role-based E2E coverage below.
 
 - [ ] Build accessible login/logout/session-expiry flows.
 - [ ] Build role-aware navigation backed by server authorization.

@@ -27,6 +27,10 @@ python-dotenv==1.2.3
 twilio==9.11.0
 fastapi-mail==1.6.8
 
+# Image decoding and Golden Sample weave/texture baseline analysis (matches ai/requirements.txt pins)
+numpy==2.5.2
+opencv-python-headless==5.0.0.93
+
 # Testing and CI quality checks
 httpx2==2.12.0
 pytest==9.1.1

@@ -83,12 +83,15 @@ class FabricDetector:
             or frame.size == 0
         ):
             raise ValueError("Expected a nonempty HxWx3 uint8 BGR frame")
+        # Class-agnostic NMS keeps one label per physical defect instead of
+        # overlapping weave_error/hole boxes that inflate demo penalty points.
         result = self.model.predict(
             source=frame,
             imgsz=640,
             rect=False,
             conf=self.confidence,
             iou=self.iou,
+            agnostic_nms=True,
             device=self.device,
             verbose=False,
             save=False,
