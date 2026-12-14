@@ -112,8 +112,9 @@ def _ensure_sqlite_columns(engine: Engine) -> None:
                 ("calibration_source", "VARCHAR(32) NOT NULL DEFAULT 'assumed_demo'"),
                 ("calibration_verified", "BOOLEAN NOT NULL DEFAULT 0"),
                 ("aligned_track_x", "FLOAT"),
-                ("baseline_similarity_score", "FLOAT"),
-                ("weave_deviation_flag", "BOOLEAN NOT NULL DEFAULT 0"),
+                ("approval_status", "VARCHAR(24) NOT NULL DEFAULT 'pending'"),
+                ("decision_by", "VARCHAR(120)"),
+                ("decision_at", "VARCHAR(64)"),
             )
             for col_name, col_def in roll_migrations:
                 if col_name not in roll_cols:
@@ -122,20 +123,14 @@ def _ensure_sqlite_columns(engine: Engine) -> None:
                             f"ALTER TABLE inspection_rolls ADD COLUMN {col_name} {col_def}"
                         )
                     )
-        # Remove legacy seeded demo machine faults that reference nonexistent rolls
-        # while preserving any report linked to an actual persisted inspection roll.
-        report_cols = {
-            str(row[1])
-            for row in conn.execute(text("PRAGMA table_info(machine_reports)"))
-        }
-        if report_cols and roll_cols:
             conn.execute(
                 text(
-                    "DELETE FROM machine_reports "
-                    "WHERE roll_code IN ('ROLL-2026-001', 'ROLL-2026-003', 'ROLL-2026-005') "
-                    "AND roll_code NOT IN (SELECT roll_code FROM inspection_rolls)"
+                    "UPDATE inspection_rolls SET approval_status = 'approved', "
+                    "decision_by = COALESCE(decision_by, 'Auto-Approved (Grade A)') "
+                    "WHERE grade = 'A' AND approval_status = 'pending' AND decision_at IS NULL"
                 )
             )
+        conn.execute(text("DROP TABLE IF EXISTS machine_reports"))
 
 
 def init_db_and_seed() -> None:

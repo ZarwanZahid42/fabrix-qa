@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.schemas.analysis import (
+    ApprovalStatus,
     ClassBreakdown,
     GradeLetter,
     GradingPreset,
@@ -33,7 +34,7 @@ class RollHistoryItem(BaseModel):
     warnings: list[str]
     machine_id: str = "LOOM-01"
     shift: str = "Shift A"
-    inspected_by: str = "Shift Operator"
+    inspected_by: str = "QA Manager"
     fabric_width_inches: float = 60.0
     inspected_length_inches: float = 36.0
     pixels_per_inch: float = 10.6667
@@ -41,8 +42,15 @@ class RollHistoryItem(BaseModel):
     calibration_verified: bool = False
     track_alignment_warning: bool = False
     aligned_track_x: float | None = None
-    baseline_similarity_score: float | None = None
-    weave_deviation_flag: bool = False
+    approval_status: ApprovalStatus = "pending"
+    decision_by: str | None = None
+    decision_at: str | None = None
+
+
+class RollDecisionRequest(BaseModel):
+    """Manager approval or decline decision payload for Grade B/C rolls."""
+
+    decision: Literal["approved", "declined"]
 
 
 class RollHistoryDetail(RollHistoryItem):

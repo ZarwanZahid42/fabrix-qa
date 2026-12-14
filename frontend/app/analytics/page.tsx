@@ -13,7 +13,7 @@ import {
 } from "../../lib/analysis";
 
 export default function YieldAnalyticsPage() {
-  const { role, setBackendOnline } = useWorkspace();
+  const { setBackendOnline } = useWorkspace();
 
   const [analytics, setAnalytics] = useState<AnalyticsResponse | null>(null);
   const [hasLoaded, setHasLoaded] = useState<boolean>(false);
@@ -26,7 +26,7 @@ export default function YieldAnalyticsPage() {
 
     const loadAnalytics = async () => {
       try {
-        const res = await fetchYieldAnalytics(role, controller.signal);
+        const res = await fetchYieldAnalytics(controller.signal);
         if (!active) return;
         setAnalytics(res);
         setFetchError("");
@@ -58,7 +58,7 @@ export default function YieldAnalyticsPage() {
       active = false;
       controller.abort();
     };
-  }, [role, refreshTick, setBackendOnline]);
+  }, [refreshTick, setBackendOnline]);
 
   const trend = analytics?.yield_trend ?? [];
   const maxDefectCount = Math.max(

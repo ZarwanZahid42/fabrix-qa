@@ -6,7 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 
-from app.core.security import AuthenticatedPrincipal, require_inspector
+from app.core.security import AuthenticatedPrincipal, require_manager
 from app.schemas.analysis import AnalysisResponse, GradingPreset, RollAnalysisResponse
 from app.services import analysis_service
 
@@ -18,7 +18,7 @@ roll_router = APIRouter(tags=["analysis"])
 @roll_router.post("/analyze", response_model=AnalysisResponse, include_in_schema=False)
 def analyze(
     file: UploadFile,
-    principal: Annotated[AuthenticatedPrincipal, Depends(require_inspector)],
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_manager)],
     grading_preset: Annotated[GradingPreset, Query()] = "standard",
     preset_form: Annotated[GradingPreset | None, Form(alias="grading_preset")] = None,
     machine_id: Annotated[str | None, Query(max_length=32)] = None,
@@ -43,14 +43,13 @@ def analyze(
         inspected_length_inches=inspected_length_inches,
         custom_grade_a_max=custom_grade_a_max,
         custom_grade_b_max=custom_grade_b_max,
-        user_role=principal.role,
     )
 
 
 @roll_router.post("/analyze-roll", response_model=RollAnalysisResponse)
 def analyze_roll(
     files: Annotated[list[UploadFile], File(...)],
-    principal: Annotated[AuthenticatedPrincipal, Depends(require_inspector)],
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_manager)],
     grading_preset: Annotated[GradingPreset, Query()] = "standard",
     preset_form: Annotated[GradingPreset | None, Form(alias="grading_preset")] = None,
     machine_id: Annotated[str | None, Query(max_length=32)] = None,
@@ -75,7 +74,6 @@ def analyze_roll(
         inspected_length_inches=inspected_length_inches,
         custom_grade_a_max=custom_grade_a_max,
         custom_grade_b_max=custom_grade_b_max,
-        user_role=principal.role,
     )
 
 
@@ -88,11 +86,10 @@ def annotated_result(analysis_id: str, filename: str) -> FileResponse:
     }:
         raise HTTPException(404, "Result not found")
     directory = analysis_service.ARTIFACTS / analysis_id
-    path = directory / filename
-    if not (directory / "response.json").is_file() or not path.is_file():
+    path = (directory / filename).resolve()
+    if not path.is_relative_to(directory.resolve()) or not path.is_file():
         raise HTTPException(404, "Result not found")
     return FileResponse(
         path,
         media_type="image/png" if filename.endswith(".png") else "video/webm",
-        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"},
     )

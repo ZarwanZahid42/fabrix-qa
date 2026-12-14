@@ -1,29 +1,21 @@
-// Browser-independent tests for ASTM D5430-13 single & roll-batch parsing, Preprocessed data URLs, presets, alignment, and RBAC state.
+// Browser-independent tests for ASTM D5430-13 single & roll-batch parsing, Preprocessed data URLs, presets, alignment, and Manager auth.
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  MANAGER_REQUIRED_TOOLTIP,
   assignAstmDefectPoints,
-  buildRoleHeaders,
-  canAccessRoute,
-  canPerformManagerAction,
+  buildAuthHeaders,
   computeSpatialMapPoints,
-  defaultRouteForRole,
   evaluatePasswordStrength,
   formatCleanYieldFrames,
   formatDensityAndYield,
   formatEdgeLatency,
   formatFrameLatencyBadge,
-  formatRoleLabel,
   getGradeBandsForPreset,
   normalizeLoomId,
-  normalizeRole,
   normalizeShift,
   normalizeTheme,
   parseAnalysis,
   parseAuthResponse,
-  parseMachineHealthSummary,
-  parseMachineReportsList,
   parseRollAnalysis,
   recalculateAstmInspection,
 } from "../lib/analysis.ts";
@@ -101,11 +93,7 @@ const enrichedPayload = {
   warnings: ["ASTM D5430-13"],
   image_width: 640,
   image_height: 381,
-  baseline_configured: true,
-  baseline_similarity_score: 96.4,
-  weave_deviation_flag: false,
   latency_ms: 38.5,
-  user_role: "manager",
 };
 
 test("parses enriched ASTM D5430-13 backend payload with preprocessed_image data URL", () => {
@@ -116,8 +104,6 @@ test("parses enriched ASTM D5430-13 backend payload with preprocessed_image data
   assert.equal(parsed.points_per_100_sq_yds, 16.0);
   assert.equal(parsed.needs_review_count, 1);
   assert.equal(parsed.track_alignment_warning, true);
-  assert.equal(parsed.baseline_similarity_score, 96.4);
-  assert.equal(parsed.user_role, "manager");
 });
 
 test("rejects malformed responses and untrusted result or preprocessed URLs", () => {
@@ -391,13 +377,14 @@ test("returns dynamic preset grade bands and formats ASTM roll yield and per-fra
   );
 });
 
-test("enforces RBAC role helpers, headers, and multi-frame spatial map filtering", () => {
-  assert.equal(normalizeRole(null), "operator");
-  assert.equal(normalizeRole("manager"), "manager");
-  assert.equal(canPerformManagerAction("operator"), false);
-  assert.equal(canPerformManagerAction("manager"), true);
-  assert.equal(MANAGER_REQUIRED_TOOLTIP, "Manager role required");
-  assert.deepEqual(buildRoleHeaders("manager"), { "X-User-Role": "manager" });
+test("computes multi-frame spatial map filtering and auth headers", () => {
+  assert.deepEqual(
+    buildAuthHeaders({ "Content-Type": "application/json" }, "jwt.token.value"),
+    {
+      "Content-Type": "application/json",
+      Authorization: "Bearer jwt.token.value",
+    },
+  );
 
   const pts = computeSpatialMapPoints(enrichedPayload.detections, new Set([0]), {
     width: 640,
@@ -414,107 +401,26 @@ test("normalizes theme persistence helper", () => {
   assert.equal(normalizeTheme(null), "light");
 });
 
-test("enforces Module 7 three-role JWT routing, auth parsing, loom IDs, and machine report contracts", () => {
-  assert.equal(normalizeRole("maintenance"), "maintenance");
-  assert.equal(formatRoleLabel("maintenance"), "Maintenance");
-  assert.equal(defaultRouteForRole("operator"), "/");
-  assert.equal(defaultRouteForRole("manager"), "/");
-  assert.equal(defaultRouteForRole("maintenance"), "/maintenance");
-
-  assert.equal(canAccessRoute("operator", "/"), true);
-  assert.equal(canAccessRoute("operator", "/history"), true);
-  assert.equal(canAccessRoute("operator", "/analytics"), true);
-  assert.equal(canAccessRoute("operator", "/maintenance"), false);
-
-  assert.equal(canAccessRoute("manager", "/history"), true);
-  assert.equal(canAccessRoute("manager", "/analytics"), true);
-
-  assert.equal(canAccessRoute("maintenance", "/"), false);
-  assert.equal(canAccessRoute("maintenance", "/history"), false);
-  assert.equal(canAccessRoute("maintenance", "/analytics"), false);
-  assert.equal(canAccessRoute("maintenance", "/maintenance"), true);
-
-  assert.equal(canAccessRoute("manager", "/"), true);
-  assert.equal(canAccessRoute("manager", "/maintenance"), true);
-
+test("enforces Manager JWT auth parsing, password strength, loom IDs, and shift normalization", () => {
   assert.equal(normalizeLoomId("LOOM-03"), "LOOM-03");
   assert.equal(normalizeLoomId("UNKNOWN"), "LOOM-01");
-
-  assert.deepEqual(
-    buildRoleHeaders("maintenance", { "Content-Type": "application/json" }, "jwt.token.value"),
-    {
-      "Content-Type": "application/json",
-      "X-User-Role": "maintenance",
-      Authorization: "Bearer jwt.token.value",
-    },
-  );
 
   const authSession = parseAuthResponse({
     access_token: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig",
     token_type: "bearer",
     user: {
-      id: 3,
-      full_name: "Bilal Ahmed",
-      email: "maintenance@fabrix.com",
-      role: "maintenance",
-      created_at: "2026-12-07T10:00:00+00:00",
+      id: 1,
+      employee_id: "mgr-01",
+      full_name: "Kaynat Tabussum",
+      email: "manager@fabrix.com",
+      shift: "Shift C",
+      created_at: "2026-12-08T00:10:00+00:00",
     },
   });
-  assert.equal(authSession.user.role, "maintenance");
-  assert.equal(authSession.user.full_name, "Bilal Ahmed");
+  assert.equal(authSession.user.employee_id, "MGR-01");
+  assert.equal(authSession.user.full_name, "Kaynat Tabussum");
+  assert.equal(authSession.user.shift, "Shift C");
   assert.throws(() => parseAuthResponse({ access_token: "short" }));
-
-  const machineSummary = parseMachineHealthSummary({
-    active_looms_monitored: 3,
-    open_maintenance_alerts: 3,
-    most_frequent_fault: "Track Alignment Drift",
-    most_frequent_fault_count: 2,
-    resolved_issues_count: 1,
-    looms: [
-      {
-        machine_id: "LOOM-01",
-        status: "Healthy",
-        open_reports_count: 0,
-        total_rolls_inspected: 2,
-        average_clean_yield_percent: 93.75,
-        recurring_track_warning: false,
-        latest_x_track_percent: null,
-      },
-      {
-        machine_id: "LOOM-03",
-        status: "Critical",
-        open_reports_count: 2,
-        total_rolls_inspected: 2,
-        average_clean_yield_percent: 72.9,
-        recurring_track_warning: true,
-        latest_x_track_percent: 34.0,
-      },
-    ],
-  });
-  assert.equal(machineSummary.active_looms_monitored, 3);
-  assert.equal(machineSummary.looms[1].status, "Critical");
-  assert.equal(machineSummary.looms[1].recurring_track_warning, true);
-
-  const machineReports = parseMachineReportsList([
-    {
-      id: 2,
-      report_code: "MNT-002",
-      machine_id: "LOOM-02",
-      roll_code: "ROLL-2026-003",
-      issue_type: "Oil Contamination",
-      severity: "Warning",
-      defect_count: 2,
-      x_track_percent: null,
-      status: "Open",
-      resolved_by: null,
-      resolution_note: null,
-      resolved_at: null,
-      created_at: "2026-12-05T09:15:00+00:00",
-    },
-  ]);
-  assert.equal(machineReports.length, 1);
-  assert.equal(machineReports[0].report_code, "MNT-002");
-  assert.equal(machineReports[0].status, "Open");
 
   assert.equal(normalizeShift("Shift B"), "Shift B");
   assert.equal(normalizeShift("Shift C"), "Shift C");
@@ -534,21 +440,4 @@ test("enforces Module 7 three-role JWT routing, auth parsing, loom IDs, and mach
     level: 3,
     label: "Strong",
   });
-
-  const shiftSession = parseAuthResponse({
-    access_token: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.shift.sig",
-    token_type: "bearer",
-    user: {
-      id: 1,
-      employee_id: "op-101",
-      full_name: "Ayesha Tariq",
-      email: "operator@fabrix.com",
-      role: "operator",
-      shift: "Shift C",
-      created_at: "2026-12-08T00:10:00+00:00",
-    },
-  });
-  assert.equal(shiftSession.user.employee_id, "OP-101");
-  assert.equal(shiftSession.user.shift, "Shift C");
-
 });

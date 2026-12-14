@@ -19,7 +19,6 @@ from typing import Literal, TextIO
 
 from fastapi import HTTPException, UploadFile
 
-from app.core.security import UserRole, enforce_preset_permission
 from app.schemas.analysis import (
     AnalysisResponse,
     Detection,
@@ -27,12 +26,7 @@ from app.schemas.analysis import (
     RollAnalysisResponse,
     RollFrameResult,
 )
-from app.services import (
-    baseline_service,
-    history_service,
-    machine_report_service,
-    preprocessing_service,
-)
+from app.services import history_service, preprocessing_service
 from app.services.grading_engine import evaluate_inspection, evaluate_roll_inspection
 
 logger = logging.getLogger(__name__)
@@ -367,18 +361,16 @@ def run_pipeline(source: Path, directory: Path, media_type: str) -> dict:
     raise HTTPException(500, f"Internal analysis error (request_id={request_id})")
 
 
+def _normalize_machine_id(raw_machine_id: str | None) -> str:
+    if raw_machine_id is None or not raw_machine_id.strip():
+        return "LOOM-01"
+    return raw_machine_id.strip().upper()[:32]
+
+
 def _validate_threshold_overrides(
     custom_grade_a_max: float | None,
     custom_grade_b_max: float | None,
-    user_role: UserRole,
 ) -> None:
-    if (
-        custom_grade_a_max is not None or custom_grade_b_max is not None
-    ) and user_role != "manager":
-        raise HTTPException(
-            403,
-            "Forbidden: manager role required ('X-User-Role: manager') to override strictness thresholds.",
-        )
     if (custom_grade_a_max is None) != (custom_grade_b_max is None):
         raise HTTPException(
             422,
@@ -417,8 +409,6 @@ def _build_warnings(
     needs_review_count: int,
     track_alignment_warning: bool,
     track_alignment_message: str | None,
-    weave_deviation_flag: bool,
-    baseline_similarity_score: float | None,
     roll_frames_count: int = 1,
 ) -> list[str]:
     cal_note = (
@@ -440,14 +430,10 @@ def _build_warnings(
         )
     if needs_review_count > 0:
         warnings.append(
-            f"{needs_review_count} low-confidence detection(s) (<45%) flagged for operator review."
+            f"{needs_review_count} low-confidence detection(s) (<45%) flagged for review."
         )
     if track_alignment_warning and track_alignment_message:
         warnings.append(track_alignment_message)
-    if weave_deviation_flag:
-        warnings.append(
-            f"Weave texture deviation detected against Golden Sample baseline (similarity {baseline_similarity_score}%)."
-        )
     return warnings
 
 
@@ -462,10 +448,9 @@ def _process_single_file_unlocked(
     inspected_length_inches: float | None,
     custom_grade_a_max: float | None,
     custom_grade_b_max: float | None,
-    user_role: UserRole,
     stamp_frame_index: int | None = None,
 ) -> tuple[AnalysisResponse, Path]:
-    """Execute pipeline, OpenCV preprocessing preview, baseline check, and ASTM scoring."""
+    """Execute pipeline, OpenCV preprocessing preview, and ASTM scoring."""
     analysis_id = uuid.uuid4().hex
     directory = ARTIFACTS / analysis_id
     directory.mkdir(parents=True)
@@ -485,7 +470,7 @@ def _process_single_file_unlocked(
     ]
     frames_processed = int(result["frames_processed"])
 
-    image_width, image_height = baseline_service.read_media_dimensions(
+    image_width, image_height = preprocessing_service.read_media_dimensions(
         source, media_type
     )
     preprocessed_image_base64 = (
@@ -504,9 +489,6 @@ def _process_single_file_unlocked(
         custom_grade_a_max=custom_grade_a_max,
         custom_grade_b_max=custom_grade_b_max,
     )
-    baseline_cfg, baseline_sim, weave_dev = baseline_service.compare_media_to_baseline(
-        source, media_type
-    )
     latency_ms = round(max(0.1, (time.perf_counter() - started_at) * 1000.0), 1)
 
     filename = "annotated.png" if media_type == "image" else "annotated.webm"
@@ -523,8 +505,6 @@ def _process_single_file_unlocked(
         needs_review_count=grading.needs_review_count,
         track_alignment_warning=grading.track_alignment_warning,
         track_alignment_message=grading.track_alignment_message,
-        weave_deviation_flag=weave_dev,
-        baseline_similarity_score=baseline_sim,
     )
 
     response = AnalysisResponse(
@@ -544,11 +524,7 @@ def _process_single_file_unlocked(
         warnings=warnings,
         image_width=image_width,
         image_height=image_height,
-        baseline_configured=baseline_cfg,
-        baseline_similarity_score=baseline_sim,
-        weave_deviation_flag=weave_dev,
         latency_ms=latency_ms,
-        user_role=user_role,
     )
     (directory / "response.json").write_text(
         response.model_dump_json(indent=2), encoding="utf-8"
@@ -561,21 +537,17 @@ def analyze_upload(
     *,
     grading_preset: GradingPreset = "standard",
     machine_id: str | None = None,
-    inspected_by: str = "Shift Operator",
+    inspected_by: str = "QA Manager",
     shift: str = "Shift A",
     pixels_per_inch: float | None = None,
     fabric_width_inches: float | None = None,
     inspected_length_inches: float | None = None,
     custom_grade_a_max: float | None = None,
     custom_grade_b_max: float | None = None,
-    user_role: UserRole = "operator",
 ) -> AnalysisResponse:
     """One request at a time; scores detections with ASTM D5430-13 4-point engine."""
-    enforce_preset_permission(grading_preset, user_role)
-    _validate_threshold_overrides(
-        custom_grade_a_max, custom_grade_b_max, user_role=user_role
-    )
-    normalized_machine = machine_report_service.normalize_machine_id(machine_id)
+    _validate_threshold_overrides(custom_grade_a_max, custom_grade_b_max)
+    normalized_machine = _normalize_machine_id(machine_id)
     extension = Path(file.filename or "").suffix.lower()
     if extension not in IMAGE_EXTENSIONS | VIDEO_EXTENSIONS:
         raise HTTPException(415, "Choose a PNG/JPEG image or MP4/AVI/MOV/WebM video")
@@ -596,11 +568,8 @@ def analyze_upload(
                 inspected_length_inches=inspected_length_inches,
                 custom_grade_a_max=custom_grade_a_max,
                 custom_grade_b_max=custom_grade_b_max,
-                user_role=user_role,
             )
-            assigned_roll_id = machine_report_service.make_roll_code(
-                response.analysis_id
-            )
+            assigned_roll_id = history_service.make_roll_code(response.analysis_id)
             response = response.model_copy(
                 update={
                     "roll_id": assigned_roll_id,
@@ -611,19 +580,6 @@ def analyze_upload(
             )
             (ARTIFACTS / response.analysis_id / "response.json").write_text(
                 response.model_dump_json(indent=2), encoding="utf-8"
-            )
-            machine_report_service.record_faults_for_inspection(
-                machine_id=normalized_machine,
-                roll_code=assigned_roll_id,
-                grade=response.grade,
-                track_alignment_warning=response.track_alignment_warning,
-                aligned_track_x=response.aligned_track_x,
-                aligned_defect_count=response.aligned_defect_count,
-                defect_counts={
-                    name: entry.count
-                    for name, entry in response.defect_breakdown_by_class.items()
-                },
-                detections=response.detections,
             )
             history_service.save_roll_inspection(response, roll_id=assigned_roll_id)
             return response
@@ -642,22 +598,18 @@ def analyze_roll_uploads(
     *,
     grading_preset: GradingPreset = "standard",
     machine_id: str | None = None,
-    inspected_by: str = "Shift Operator",
+    inspected_by: str = "QA Manager",
     shift: str = "Shift A",
     pixels_per_inch: float | None = None,
     fabric_width_inches: float | None = None,
     inspected_length_inches: float | None = None,
     custom_grade_a_max: float | None = None,
     custom_grade_b_max: float | None = None,
-    user_role: UserRole = "operator",
 ) -> RollAnalysisResponse:
     """Analyze 1..N fabric images as frames of a single fabric roll under ASTM D5430-13."""
     try:
-        enforce_preset_permission(grading_preset, user_role)
-        _validate_threshold_overrides(
-            custom_grade_a_max, custom_grade_b_max, user_role=user_role
-        )
-        normalized_machine = machine_report_service.normalize_machine_id(machine_id)
+        _validate_threshold_overrides(custom_grade_a_max, custom_grade_b_max)
+        normalized_machine = _normalize_machine_id(machine_id)
         if not files:
             raise HTTPException(
                 422, "Upload at least one PNG/JPEG fabric image for roll analysis."
@@ -710,7 +662,6 @@ def analyze_roll_uploads(
                     inspected_length_inches=per_frame_len_override,
                     custom_grade_a_max=custom_grade_a_max,
                     custom_grade_b_max=custom_grade_b_max,
-                    user_role=user_role,
                     stamp_frame_index=frame_idx,
                 )
                 frame_responses.append(single_res)
@@ -783,25 +734,14 @@ def analyze_roll_uploads(
                         image_width=single_res.image_width,
                         image_height=single_res.image_height,
                         inspected_length_inches=single_res.inspected_length_inches,
-                        baseline_configured=single_res.baseline_configured,
-                        baseline_similarity_score=single_res.baseline_similarity_score,
-                        weave_deviation_flag=single_res.weave_deviation_flag,
                         latency_ms=single_res.latency_ms,
                     )
                 )
 
-            baseline_cfg = any(f.baseline_configured for f in roll_frames)
-            sims = [
-                f.baseline_similarity_score
-                for f in roll_frames
-                if f.baseline_similarity_score is not None
-            ]
-            baseline_sim = round(sum(sims) / len(sims), 2) if sims else None
-            weave_dev = any(f.weave_deviation_flag for f in roll_frames)
             total_latency_ms = round(sum(f.latency_ms for f in roll_frames), 1)
 
             roll_analysis_id = uuid.uuid4().hex
-            roll_id = machine_report_service.make_roll_code(roll_analysis_id)
+            roll_id = history_service.make_roll_code(roll_analysis_id)
             warnings = _build_warnings(
                 grading_preset=grading_preset,
                 pixels_per_inch=roll_grading.pixels_per_inch,
@@ -812,8 +752,6 @@ def analyze_roll_uploads(
                 needs_review_count=roll_grading.needs_review_count,
                 track_alignment_warning=roll_grading.track_alignment_warning,
                 track_alignment_message=roll_grading.track_alignment_message,
-                weave_deviation_flag=weave_dev,
-                baseline_similarity_score=baseline_sim,
                 roll_frames_count=len(roll_frames),
             )
 
@@ -836,29 +774,12 @@ def analyze_roll_uploads(
                 warnings=warnings,
                 image_width=roll_frames[0].image_width,
                 image_height=roll_frames[0].image_height,
-                baseline_configured=baseline_cfg,
-                baseline_similarity_score=baseline_sim,
-                weave_deviation_flag=weave_dev,
                 latency_ms=total_latency_ms,
-                user_role=user_role,
             )
             roll_dir = ARTIFACTS / roll_analysis_id
             roll_dir.mkdir(parents=True, exist_ok=True)
             (roll_dir / "response.json").write_text(
                 roll_response.model_dump_json(indent=2), encoding="utf-8"
-            )
-            machine_report_service.record_faults_for_inspection(
-                machine_id=normalized_machine,
-                roll_code=roll_id,
-                grade=roll_response.grade,
-                track_alignment_warning=roll_response.track_alignment_warning,
-                aligned_track_x=roll_response.aligned_track_x,
-                aligned_defect_count=roll_response.aligned_defect_count,
-                defect_counts={
-                    name: entry.count
-                    for name, entry in roll_response.defect_breakdown_by_class.items()
-                },
-                detections=roll_response.detections,
             )
             history_service.save_roll_inspection(roll_response, roll_id=roll_id)
             return roll_response

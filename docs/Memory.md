@@ -133,6 +133,23 @@ precise localization ground truth. The following product decisions remain open:
 6. Finalize data contracts, schemas, state lifecycles, WebSocket envelope, and security/session model.
 7. Review the implemented local upload/results screen; design and usability-test the future role dashboard separately.
 
+## 2026-12-15 — UI & Workflow Improvements + Grade-Based Approval/Decline Persistence
+
+- **Signup Confirm Password (`frontend/app/signup/page.tsx`)**: Added a Confirm Password input with show/hide toggle, live and submit-time mismatch validation, and submission blocking without sending confirmation password to the backend.
+- **Header Logout Icon (`frontend/components/WorkspaceHeader.tsx`, `frontend/app/globals.css`)**: Replaced the text-only Logout button with a Lucide-style `LogOut` icon button with `"Logout"` tooltip/aria-label, preserving session clearing and `AuthRouteGate` protected-route redirects.
+- **Inspect Workspace (`frontend/app/page.tsx`, `frontend/components/WorkspaceProvider.tsx`, `frontend/lib/analysis.ts`)**:
+  - Added per-thumbnail remove (`×`) buttons on the Roll Batch strip (hover-revealed on desktop, always visible on touch).
+  - Added **Exit Inspection** button with confirmation modal to abort in-flight analysis and clear temporary state without deleting saved roll history.
+  - Added Left/Right **Previous / Next** frame navigation bar (`Frame K of N`) after multi-image roll analysis, updating image, boxes, heatmap, and frame defect pills while keeping roll-level metrics independent.
+- **Grade-Based Approval & Decline Workflow (`backend/app/db/models.py`, `backend/app/db/database.py`, `backend/app/schemas/{analysis,history}.py`, `backend/app/services/{grading_engine,history_service}.py`, `backend/app/api/history.py`, `frontend/app/page.tsx`, `frontend/app/history/page.tsx`)**:
+  - Grade A rolls auto-approve (`approval_status = "approved"`); Grade B and C rolls start as `"pending"` and require Manager `Approve Roll` or `Decline Roll` via `POST /api/history/{analysis_id}/decision`, updating the same SQLite `inspection_rolls` row.
+  - Added SQLite column migrations (`approval_status`, `decision_by`, `decision_at`) with backfill for pre-existing Grade A rows.
+- **Roll History UI (`frontend/app/history/page.tsx`, `frontend/app/globals.css`)**:
+  - Redesigned the grade filter bar with distinct `All Grades`, `Grade A`, `Grade B`, and `Grade C` pills + counts.
+  - Added Status column (`Auto-Approved`, `Approved`, `Pending Review`, `Declined`) and Approve/Decline actions in the table and modal.
+  - Removed `QA & Calibration Notes` from the View Details modal and replaced the text `Close` button with an upper-right `X` icon button (`Escape` supported).
+- **Verification**: `pytest` (`44 passed, 4 skipped`), `ruff check` on modified backend files (`All checks passed!`), AI inference `unittest` (`8 tests OK`), `node --experimental-strip-types --test frontend/tests/analysis.test.mjs` (`8 passed`), `npm --prefix frontend run lint` (`0 errors`), and `npm --prefix frontend run build` (`Compiled successfully`) all passed.
+
 ## 2026-12-07 — Multi-Image Roll Batch ASTM D5430-13 Aggregation & OpenCV `Preprocessed` Evidence View
 
 - Added `backend/app/services/preprocessing_service.py` (Module 1 OpenCV grayscale conversion, bilateral/Gaussian denoise, CLAHE + unsharp weave contrast enhancement, and subtle `#3A7D63` sage-green active ROI boundary rectangle) and included `preprocessed_image` (`data:image/png;base64,...`) plus `latency_ms` in `POST /api/analyze` and `POST /analyze-roll` (`/api/analyze-roll`).

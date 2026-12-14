@@ -16,6 +16,7 @@ from app.db.database import session_scope
 from app.db.models import InspectionRollORM
 from app.schemas.analysis import (
     AnalysisResponse,
+    ApprovalStatus,
     ClassBreakdown,
     GradeLetter,
     GradingPreset,
@@ -52,6 +53,21 @@ def _normalize_preset(raw: str) -> GradingPreset:
 
 def _normalize_media_type(raw: str) -> Literal["image", "video"]:
     return "video" if raw == "video" else "image"
+
+
+def default_approval_status_for_grade(grade: GradeLetter) -> ApprovalStatus:
+    """Grade A rolls are auto-approved; Grade B and C rolls require manager review."""
+    return "approved" if grade == "A" else "pending"
+
+
+def _normalize_approval_status(raw: str | None, grade: GradeLetter) -> ApprovalStatus:
+    if raw == "approved":
+        return "approved"
+    if raw == "declined":
+        return "declined"
+    if raw == "pending":
+        return "pending"
+    return default_approval_status_for_grade(grade)
 
 
 def _parse_breakdown_json(
@@ -124,9 +140,17 @@ def _to_history_item(row: InspectionRollORM) -> RollHistoryItem:
         calibration_verified=bool(row.calibration_verified),
         track_alignment_warning=bool(row.track_alignment_warning),
         aligned_track_x=row.aligned_track_x,
-        baseline_similarity_score=row.baseline_similarity_score,
-        weave_deviation_flag=bool(row.weave_deviation_flag),
+        approval_status=_normalize_approval_status(
+            getattr(row, "approval_status", None), _normalize_grade(row.grade)
+        ),
+        decision_by=getattr(row, "decision_by", None),
+        decision_at=getattr(row, "decision_at", None),
     )
+
+
+def make_roll_code(analysis_id: str) -> str:
+    """Derive a deterministic, human-readable roll identifier from an analysis UUID."""
+    return f"ROLL-{analysis_id[:8].upper()}"
 
 
 def save_roll_inspection(
@@ -148,6 +172,11 @@ def save_roll_inspection(
         name: entry.count for name, entry in response.defect_breakdown_by_class.items()
     }
     created_at = datetime.now(UTC).isoformat()
+    initial_approval = default_approval_status_for_grade(response.grade)
+    initial_decision_by = (
+        "Auto-Approved (Grade A)" if initial_approval == "approved" else None
+    )
+    initial_decision_at = created_at if initial_approval == "approved" else None
 
     with session_scope() as session:
         existing = session.scalar(
@@ -169,7 +198,6 @@ def save_roll_inspection(
                 machine_id=response.machine_id,
                 shift=response.shift,
                 inspected_by=response.inspected_by,
-                inspected_by_role=response.user_role,
                 media_type=response.media_type,
                 grading_preset=response.grading_preset,
                 total_frames=response.frames_processed,
@@ -189,8 +217,9 @@ def save_roll_inspection(
                 calibration_verified=response.calibration_verified,
                 track_alignment_warning=response.track_alignment_warning,
                 aligned_track_x=response.aligned_track_x,
-                baseline_similarity_score=response.baseline_similarity_score,
-                weave_deviation_flag=response.weave_deviation_flag,
+                approval_status=initial_approval,
+                decision_by=initial_decision_by,
+                decision_at=initial_decision_at,
                 created_at=created_at,
             )
             session.add(row)
@@ -200,7 +229,6 @@ def save_roll_inspection(
             existing.machine_id = response.machine_id
             existing.shift = response.shift
             existing.inspected_by = response.inspected_by
-            existing.inspected_by_role = response.user_role
             existing.media_type = response.media_type
             existing.grading_preset = response.grading_preset
             existing.total_frames = response.frames_processed
@@ -220,8 +248,9 @@ def save_roll_inspection(
             existing.calibration_verified = response.calibration_verified
             existing.track_alignment_warning = response.track_alignment_warning
             existing.aligned_track_x = response.aligned_track_x
-            existing.baseline_similarity_score = response.baseline_similarity_score
-            existing.weave_deviation_flag = response.weave_deviation_flag
+            existing.approval_status = initial_approval
+            existing.decision_by = initial_decision_by
+            existing.decision_at = initial_decision_at
             row = existing
 
         session.commit()
@@ -253,6 +282,7 @@ def update_roll_after_recalculation(
         )
         if row is None:
             return None
+        previous_grade = row.grade
         row.total_roll_penalty_points = summary.total_roll_penalty_points
         row.points_per_100_sq_yds = summary.points_per_100_sq_yds
         row.grade = summary.grade
@@ -263,6 +293,51 @@ def update_roll_after_recalculation(
         row.defect_breakdown_json = json.dumps(breakdown_dict)
         row.track_alignment_warning = summary.track_alignment_warning
         row.aligned_track_x = summary.aligned_track_x
+        if summary.grade == "A":
+            row.approval_status = "approved"
+            row.decision_by = "Auto-Approved (Grade A)"
+            row.decision_at = datetime.now(UTC).isoformat()
+        elif row.approval_status == "approved" or previous_grade != summary.grade:
+            row.approval_status = "pending"
+            row.decision_by = None
+            row.decision_at = None
+        session.commit()
+        session.refresh(row)
+        return _to_history_item(row)
+
+
+def update_roll_decision(
+    analysis_id: str,
+    *,
+    decision: Literal["approved", "declined"],
+    decided_by: str,
+) -> RollHistoryItem:
+    """Persist a Manager Approve or Decline decision on an existing roll record."""
+    cleaned = analysis_id.strip()
+    if not cleaned:
+        raise HTTPException(404, "Inspection record not found")
+
+    with session_scope() as session:
+        row = session.scalar(
+            select(InspectionRollORM).where(InspectionRollORM.analysis_id == cleaned)
+        )
+        if row is None:
+            row = session.scalar(
+                select(InspectionRollORM).where(
+                    InspectionRollORM.roll_code == cleaned.upper()
+                )
+            )
+        if row is None:
+            raise HTTPException(404, f"Inspection record '{cleaned}' was not found.")
+        if row.grade == "A" and decision == "declined":
+            raise HTTPException(
+                422,
+                "Grade A rolls are automatically approved and cannot be declined.",
+            )
+
+        row.approval_status = decision
+        row.decision_by = decided_by.strip() or "QA Manager"
+        row.decision_at = datetime.now(UTC).isoformat()
         session.commit()
         session.refresh(row)
         return _to_history_item(row)
@@ -379,8 +454,8 @@ def get_yield_analytics() -> AnalyticsResponse:
     if total_rolls == 0:
         return AnalyticsResponse(
             total_rolls_inspected=0,
-            average_yield_percent=100.0,
-            pass_rate_percent=100.0,
+            average_yield_percent=0.0,
+            pass_rate_percent=0.0,
             total_sq_yds_inspected=0.0,
             total_frames_inspected=0,
             total_defects_detected=0,

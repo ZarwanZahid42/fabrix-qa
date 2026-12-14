@@ -1,4 +1,4 @@
-// Client JWT authentication context, localStorage/sessionStorage shift store, and 3-role RBAC route guard.
+// Client JWT authentication context and localStorage/sessionStorage shift store for Manager access.
 "use client";
 
 import {
@@ -14,9 +14,6 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   AUTH_STORAGE_KEY,
   AuthUnauthorizedError,
-  ROLE_STORAGE_KEY,
-  canAccessRoute,
-  defaultRouteForRole,
   fetchCurrentUserApi,
   loginUserApi,
   parseStoredAuthJson,
@@ -24,51 +21,9 @@ import {
   type AuthSession,
   type AuthUser,
   type FactoryShift,
-  type UserRole,
 } from "./analysis";
 
 const AUTH_CHANGE_EVENT = "fabrix-auth-change";
-const ROLE_CHANGE_EVENT = "fabrix-role-change";
-
-export interface DemoAccountPreset {
-  role: UserRole;
-  employeeId: string;
-  label: string;
-  buttonLabel: string;
-  email: string;
-  password: string;
-  description: string;
-}
-
-export const DEMO_ACCOUNT_PRESETS: ReadonlyArray<DemoAccountPreset> = [
-  {
-    role: "operator",
-    employeeId: "OP-101",
-    label: "Operator",
-    buttonLabel: "Operator (OP-101)",
-    email: "operator@fabrix.com",
-    password: "Password123!",
-    description: "Inspect rolls & review evidence",
-  },
-  {
-    role: "manager",
-    employeeId: "MGR-01",
-    label: "Manager",
-    buttonLabel: "Manager (MGR-01)",
-    email: "manager@fabrix.com",
-    password: "Password123!",
-    description: "Baselines, analytics & full QA",
-  },
-  {
-    role: "maintenance",
-    employeeId: "MNT-04",
-    label: "Maintenance",
-    buttonLabel: "Maintenance (MNT-04)",
-    email: "maintenance@fabrix.com",
-    password: "Password123!",
-    description: "Loom health & fault resolution",
-  },
-];
 
 function emptySubscribe(): () => void {
   return () => {};
@@ -122,23 +77,16 @@ function persistAuthSession(
       const encoded = JSON.stringify(nextSession);
       if (rememberShift) {
         window.localStorage.setItem(AUTH_STORAGE_KEY, encoded);
-        window.localStorage.setItem(ROLE_STORAGE_KEY, nextSession.user.role);
         window.sessionStorage.removeItem(AUTH_STORAGE_KEY);
-        window.sessionStorage.removeItem(ROLE_STORAGE_KEY);
       } else {
         window.sessionStorage.setItem(AUTH_STORAGE_KEY, encoded);
-        window.sessionStorage.setItem(ROLE_STORAGE_KEY, nextSession.user.role);
         window.localStorage.removeItem(AUTH_STORAGE_KEY);
-        window.localStorage.removeItem(ROLE_STORAGE_KEY);
       }
     } else {
       window.localStorage.removeItem(AUTH_STORAGE_KEY);
-      window.localStorage.removeItem(ROLE_STORAGE_KEY);
       window.sessionStorage.removeItem(AUTH_STORAGE_KEY);
-      window.sessionStorage.removeItem(ROLE_STORAGE_KEY);
     }
     window.dispatchEvent(new Event(AUTH_CHANGE_EVENT));
-    window.dispatchEvent(new Event(ROLE_CHANGE_EVENT));
   } catch {
     // Ignore storage write blocks in restricted browser contexts.
   }
@@ -153,7 +101,6 @@ export interface AuthContextValue {
   session: AuthSession | null;
   user: AuthUser | null;
   token: string | null;
-  role: UserRole;
   shift: FactoryShift;
   employeeId: string;
   isAuthenticated: boolean;
@@ -168,13 +115,8 @@ export interface AuthContextValue {
     employee_id: string;
     email: string;
     password: string;
-    role: UserRole;
     shift: FactoryShift;
   }) => Promise<AuthSession>;
-  loginDemoRole: (
-    role: UserRole,
-    options?: LoginOptions,
-  ) => Promise<AuthSession>;
   logout: () => void;
 }
 
@@ -201,15 +143,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
   const user = session?.user ?? null;
   const token = session?.access_token ?? null;
-  const role: UserRole = user?.role ?? "operator";
   const shift: FactoryShift = user?.shift ?? "Shift A";
-  const employeeId: string = user?.employee_id ?? "OP-101";
+  const employeeId: string = user?.employee_id ?? "MGR-01";
   const isAuthenticated = Boolean(session && user && token);
 
   const isPublicAuthRoute = pathname === "/login" || pathname === "/signup";
   const isLegacyLoginRoute = pathname === "/auth/login";
 
-  // Verify stored JWT against GET /auth/me when online; purge on 401 expiry/tampering.
   useEffect(() => {
     if (!isHydrated || !token) return;
     const controller = new AbortController();
@@ -219,7 +159,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const verified = await fetchCurrentUserApi(token, controller.signal);
         if (
           !user ||
-          verified.user.role !== user.role ||
           verified.user.shift !== user.shift ||
           verified.user.employee_id !== user.employee_id ||
           verified.user.full_name !== user.full_name ||
@@ -241,7 +180,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [isHydrated, token, user]);
 
-  // Enforce route protection and role-specific home routing.
   useEffect(() => {
     if (!isHydrated) return;
 
@@ -255,21 +193,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    if (isAuthenticated && user) {
-      if (isPublicAuthRoute) {
-        router.replace(defaultRouteForRole(user.role));
-        return;
-      }
-      if (!canAccessRoute(user.role, pathname)) {
-        router.replace(defaultRouteForRole(user.role));
-      }
+    if (isAuthenticated && user && isPublicAuthRoute) {
+      router.replace("/");
     }
   }, [
     isHydrated,
     isAuthenticated,
     isPublicAuthRoute,
     isLegacyLoginRoute,
-    pathname,
     router,
     user,
   ]);
@@ -289,7 +220,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         remember_shift: rememberShift,
       });
       persistAuthSession(authenticated, rememberShift);
-      router.replace(defaultRouteForRole(authenticated.user.role));
+      router.replace("/");
       return authenticated;
     },
     [router],
@@ -301,28 +232,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       employee_id: string;
       email: string;
       password: string;
-      role: UserRole;
       shift: FactoryShift;
     }): Promise<AuthSession> => {
       const registered = await signupUserApi(input);
       persistAuthSession(registered, true);
-      router.replace(defaultRouteForRole(registered.user.role));
+      router.replace("/");
       return registered;
     },
     [router],
-  );
-
-  const loginDemoRole = useCallback(
-    async (
-      demoRole: UserRole,
-      options?: LoginOptions,
-    ): Promise<AuthSession> => {
-      const preset =
-        DEMO_ACCOUNT_PRESETS.find((item) => item.role === demoRole) ??
-        DEMO_ACCOUNT_PRESETS[0];
-      return login(preset.employeeId, preset.password, options);
-    },
-    [login],
   );
 
   const logout = useCallback(() => {
@@ -335,28 +252,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       session,
       user,
       token,
-      role,
       shift,
       employeeId,
       isAuthenticated,
       isHydrated,
       login,
       signup,
-      loginDemoRole,
       logout,
     }),
     [
       session,
       user,
       token,
-      role,
       shift,
       employeeId,
       isAuthenticated,
       isHydrated,
       login,
       signup,
-      loginDemoRole,
       logout,
     ],
   );
@@ -375,11 +288,7 @@ export function AuthRouteGate({ children }: { children: ReactNode }) {
 
   const blockedProtectedView =
     !isPublicAuthRoute &&
-    (!isHydrated ||
-      !isAuthenticated ||
-      !user ||
-      isLegacyLoginRoute ||
-      !canAccessRoute(user.role, pathname));
+    (!isHydrated || !isAuthenticated || !user || isLegacyLoginRoute);
 
   const redirectingFromAuthPage =
     isHydrated && isAuthenticated && isPublicAuthRoute;
@@ -398,7 +307,7 @@ export function AuthRouteGate({ children }: { children: ReactNode }) {
                 ? "Checking authenticated workspace session…"
                 : !isAuthenticated
                   ? "Redirecting to sign in…"
-                  : "Opening your role workspace…"}
+                  : "Opening Manager workspace…"}
             </span>
           </div>
         </div>

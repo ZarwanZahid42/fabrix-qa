@@ -1,4 +1,4 @@
-"""JWT authentication endpoints: POST /auth/signup, POST /auth/login (email or employee_id + shift), and GET /auth/me."""
+"""JWT authentication endpoints: POST /auth/signup, POST /auth/login, and GET /auth/me."""
 
 from __future__ import annotations
 
@@ -39,7 +39,6 @@ def _to_user_public(
         employee_id=user.employee_id,
         full_name=user.full_name,
         email=user.email,
-        role=user.role,  # type: ignore[arg-type]
         shift=shift_value,
         created_at=user.created_at,
     )
@@ -50,7 +49,7 @@ def signup(
     payload: SignupRequest,
     session: Annotated[Session, Depends(get_db_session)],
 ) -> AuthTokenResponse:
-    """Register a new operator, manager, or maintenance account with unique email and employee_id."""
+    """Register a new Manager account with unique email and employee_id."""
     existing_email = session.scalar(
         select(UserORM).where(func.lower(UserORM.email) == payload.email.lower())
     )
@@ -77,7 +76,6 @@ def signup(
         full_name=payload.full_name,
         email=payload.email,
         password_hash=hash_password(payload.password),
-        role=payload.role,
         default_shift=payload.shift,
         created_at=created_at,
     )
@@ -90,7 +88,6 @@ def signup(
         employee_id=user.employee_id,
         email=user.email,
         full_name=user.full_name,
-        role=payload.role,
         shift=payload.shift,
         remember_shift=True,
     )
@@ -128,7 +125,6 @@ def login(
         employee_id=user.employee_id,
         email=user.email,
         full_name=user.full_name,
-        role=user.role,  # type: ignore[arg-type]
         shift=payload.shift,
         remember_shift=payload.remember_shift,
     )
@@ -144,7 +140,7 @@ def get_me(
     principal: Annotated[AuthenticatedPrincipal, Depends(require_authenticated_jwt)],
     session: Annotated[Session, Depends(get_db_session)],
 ) -> AuthTokenResponse:
-    """Validate Bearer JWT and return user profile with the active shift claim."""
+    """Validate Bearer JWT and return Manager profile with the active shift claim."""
     assert principal.user_id is not None
     user = session.scalar(select(UserORM).where(UserORM.id == principal.user_id))
     if user is None:
@@ -155,7 +151,6 @@ def get_me(
         employee_id=user.employee_id,
         email=user.email,
         full_name=user.full_name,
-        role=user.role,  # type: ignore[arg-type]
         shift=principal.shift,
     )
     return AuthTokenResponse(

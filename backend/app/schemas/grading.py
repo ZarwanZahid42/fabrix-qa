@@ -81,19 +81,3 @@ class RecalculateGradeResponse(GradingResult):
     dismissed_detections: list[ScoredDetection]
     dismissed_count: int
     frame_summaries: list[FrameGradeSummary] = Field(default_factory=list)
-
-
-class GoldenBaselineStatus(BaseModel):
-    configured: bool
-    baseline_id: str | None = None
-    filename: str | None = None
-    registered_at: str | None = None
-    registered_by_role: str | None = None
-    image_sha256: str | None = None
-    width: int | None = None
-    height: int | None = None
-    laplacian_variance: float | None = None
-    edge_density: float | None = None
-    mean_intensity: float | None = None
-    std_intensity: float | None = None
-    grayscale_histogram: list[float] | None = None

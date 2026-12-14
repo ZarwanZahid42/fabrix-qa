@@ -1,4 +1,4 @@
-// Root-level workspace context preserving active inspection, loom selection, JWT role state, and Light/Dark theme across tabs.
+// Root-level workspace context preserving active inspection, loom selection, and Light/Dark theme across tabs.
 "use client";
 
 import {
@@ -15,20 +15,16 @@ import {
 } from "react";
 import {
   THEME_STORAGE_KEY,
-  canPerformManagerAction,
   checkBackendHealth,
-  fetchGoldenBaseline,
   normalizeTheme,
   type Analysis,
-  type GoldenBaselineStatus,
+  type ApprovalStatus,
   type GradingPreset,
   type LoomId,
   type MediaDimensions,
   type ThemeMode,
-  type UserRole,
   type ViewMode,
 } from "../lib/analysis";
-import { useAuth } from "../lib/auth";
 
 export interface SelectedFrameItem {
   localId: string;
@@ -50,8 +46,7 @@ export interface SessionCheckItem {
   gradingPreset: GradingPreset;
   latencyMs: number;
   dismissedIndices: number[];
-  approved: boolean;
-  approvedByRole: UserRole | null;
+  approvalStatus: ApprovalStatus;
   toastClosed: boolean;
 }
 
@@ -81,16 +76,12 @@ function getServerThemeSnapshot(): ThemeMode {
 }
 
 export interface WorkspaceContextValue {
-  role: UserRole;
-  isManager: boolean;
   theme: ThemeMode;
   toggleTheme: () => void;
   backendOnline: boolean;
   setBackendOnline: Dispatch<SetStateAction<boolean>>;
   showDemoBanner: boolean;
   setShowDemoBanner: Dispatch<SetStateAction<boolean>>;
-  goldenBaseline: GoldenBaselineStatus;
-  setGoldenBaseline: Dispatch<SetStateAction<GoldenBaselineStatus>>;
   machineId: LoomId;
   setMachineId: Dispatch<SetStateAction<LoomId>>;
   gradingPreset: GradingPreset;
@@ -105,10 +96,8 @@ export interface WorkspaceContextValue {
   setLatencyMs: Dispatch<SetStateAction<number>>;
   dismissedIndices: number[];
   setDismissedIndices: Dispatch<SetStateAction<number[]>>;
-  approved: boolean;
-  setApproved: Dispatch<SetStateAction<boolean>>;
-  approvedByRole: UserRole | null;
-  setApprovedByRole: Dispatch<SetStateAction<UserRole | null>>;
+  approvalStatus: ApprovalStatus;
+  setApprovalStatus: Dispatch<SetStateAction<ApprovalStatus>>;
   toastClosed: boolean;
   setToastClosed: Dispatch<SetStateAction<boolean>>;
   viewMode: ViewMode;
@@ -137,9 +126,6 @@ export interface WorkspaceContextValue {
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
-  const { role, isAuthenticated } = useAuth();
-  const isManager = canPerformManagerAction(role);
-
   const objectUrlsRef = useRef<Set<string>>(new Set());
   const nextCheckNumberRef = useRef<number>(1);
   const localFrameSeqRef = useRef<number>(1);
@@ -152,23 +138,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const [backendOnline, setBackendOnline] = useState<boolean>(false);
   const [showDemoBanner, setShowDemoBanner] = useState<boolean>(true);
-  const [goldenBaseline, setGoldenBaseline] = useState<GoldenBaselineStatus>({
-    configured: false,
-  });
   const [machineId, setMachineId] = useState<LoomId>("LOOM-01");
-  const [rawGradingPreset, setGradingPreset] =
+  const [gradingPreset, setGradingPreset] =
     useState<GradingPreset>("standard");
-  const gradingPreset: GradingPreset = isManager
-    ? rawGradingPreset
-    : "standard";
 
   const [selectedFrames, setSelectedFrames] = useState<SelectedFrameItem[]>([]);
   const [activeFrameIndex, setActiveFrameIndex] = useState<number>(0);
   const [result, setResult] = useState<Analysis | null>(null);
   const [latencyMs, setLatencyMs] = useState<number>(0);
   const [dismissedIndices, setDismissedIndices] = useState<number[]>([]);
-  const [approved, setApproved] = useState<boolean>(false);
-  const [approvedByRole, setApprovedByRole] = useState<UserRole | null>(null);
+  const [approvalStatus, setApprovalStatus] = useState<ApprovalStatus>("pending");
   const [toastClosed, setToastClosed] = useState<boolean>(false);
   const [viewMode, setViewMode] = useState<ViewMode>("boxes");
   const [zoomed, setZoomed] = useState<boolean>(false);
@@ -196,19 +175,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let active = true;
     const poll = async () => {
-      const ok = await checkBackendHealth(role);
+      const ok = await checkBackendHealth();
       if (!active) return;
       setBackendOnline(ok);
-      if (ok && isAuthenticated && (role === "operator" || role === "manager")) {
-        try {
-          const baseline = await fetchGoldenBaseline(role);
-          if (active) {
-            setGoldenBaseline(baseline);
-          }
-        } catch {
-          // Ignore transient baseline fetch errors during background polling.
-        }
-      }
     };
     void poll();
     const timer = window.setInterval(() => {
@@ -218,7 +187,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       active = false;
       window.clearInterval(timer);
     };
-  }, [role, isAuthenticated]);
+  }, []);
 
   function toggleTheme() {
     const nextTheme: ThemeMode = theme === "light" ? "dark" : "light";
@@ -231,16 +200,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }
 
   const value: WorkspaceContextValue = {
-    role,
-    isManager,
     theme,
     toggleTheme,
     backendOnline,
     setBackendOnline,
     showDemoBanner,
     setShowDemoBanner,
-    goldenBaseline,
-    setGoldenBaseline,
     machineId,
     setMachineId,
     gradingPreset,
@@ -255,10 +220,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setLatencyMs,
     dismissedIndices,
     setDismissedIndices,
-    approved,
-    setApproved,
-    approvedByRole,
-    setApprovedByRole,
+    approvalStatus,
+    setApprovalStatus,
     toastClosed,
     setToastClosed,
     viewMode,

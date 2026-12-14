@@ -206,7 +206,6 @@ def test_roll_batch_history_filters_analytics_and_pdf_disabled(
         client.post(
             "/api/report/certificate",
             json={"analysis_id": analysis_id},
-            headers={"X-User-Role": "manager"},
         ).status_code
         == 404
     )
@@ -214,17 +213,94 @@ def test_roll_batch_history_filters_analytics_and_pdf_disabled(
         client.post(
             "/report/certificate",
             json={"analysis_id": analysis_id},
-            headers={"X-User-Role": "operator"},
         ).status_code
         == 404
     )
 
-    # Maintenance role cannot access inspection history or analytics
-    assert (
-        client.get("/api/history", headers={"X-User-Role": "maintenance"}).status_code
-        == 403
+
+def test_grade_based_approval_and_decline_workflow(
+    monkeypatch: pytest.MonkeyPatch,
+    isolated_env: tuple[Path, Path],
+) -> None:
+    """Grade A auto-approves; Grade B/C start pending and persist approve/decline decisions."""
+    _db_path, _artifacts_dir = isolated_env
+
+    # 1. Grade A (clean) -> auto-approved
+    def fake_clean_pipeline(_source: Path, directory: Path, _media_type: str) -> dict:
+        (directory / "annotated.png").write_bytes(PNG)
+        return {"detections": [], "frames_processed": 1, "model_sha256": "a" * 64}
+
+    monkeypatch.setattr(service, "run_pipeline", fake_clean_pipeline)
+    resp_a = client.post(
+        "/api/analyze",
+        files={"file": ("clean.png", PNG, "image/png")},
+        headers={"X-User-Role": "manager"},
     )
-    assert (
-        client.get("/api/analytics", headers={"X-User-Role": "maintenance"}).status_code
-        == 403
+    assert resp_a.status_code == 200, resp_a.text
+    data_a = resp_a.json()
+    assert data_a["grade"] == "A"
+    assert data_a["approval_status"] == "approved"
+
+    # Declining Grade A is rejected
+    decline_a = client.post(
+        f"/api/history/{data_a['analysis_id']}/decision",
+        json={"decision": "declined"},
+        headers={"X-User-Role": "manager"},
     )
+    assert decline_a.status_code == 422
+
+    # 2. Grade C (defective) -> pending manager decision
+    def fake_defect_pipeline(_source: Path, directory: Path, _media_type: str) -> dict:
+        (directory / "annotated.png").write_bytes(PNG)
+        return {
+            "detections": [
+                {
+                    "class_id": 0,
+                    "class_name": "hole",
+                    "confidence": 0.94,
+                    "xyxy": [20.0, 20.0, 120.0, 120.0],
+                }
+            ],
+            "frames_processed": 1,
+            "model_sha256": "b" * 64,
+        }
+
+    monkeypatch.setattr(service, "run_pipeline", fake_defect_pipeline)
+    resp_c = client.post(
+        "/api/analyze?inspected_length_inches=1.0",
+        files={"file": ("defect.png", PNG, "image/png")},
+        headers={"X-User-Role": "manager"},
+    )
+    assert resp_c.status_code == 200, resp_c.text
+    data_c = resp_c.json()
+    assert data_c["grade"] in ("B", "C")
+    assert data_c["approval_status"] == "pending"
+
+    # 3. Decline Grade B/C -> persisted on same record
+    decline_c = client.post(
+        f"/api/history/{data_c['analysis_id']}/decision",
+        json={"decision": "declined"},
+        headers={"X-User-Role": "manager"},
+    )
+    assert decline_c.status_code == 200, decline_c.text
+    assert decline_c.json()["approval_status"] == "declined"
+
+    detail_after_decline = client.get(
+        f"/api/history/{data_c['analysis_id']}",
+        headers={"X-User-Role": "manager"},
+    )
+    assert detail_after_decline.status_code == 200
+    assert detail_after_decline.json()["approval_status"] == "declined"
+
+    # 4. Approve Grade B/C -> updates same record without duplicates
+    approve_c = client.post(
+        f"/api/history/{data_c['analysis_id']}/decision",
+        json={"decision": "approved"},
+        headers={"X-User-Role": "manager"},
+    )
+    assert approve_c.status_code == 200, approve_c.text
+    assert approve_c.json()["approval_status"] == "approved"
+
+    history_list = client.get("/api/history", headers={"X-User-Role": "manager"})
+    assert history_list.status_code == 200
+    assert history_list.json()["total"] == 2

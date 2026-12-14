@@ -17,6 +17,7 @@ ClassName = Literal[
 ]
 GradingPreset = Literal["standard", "export_strict"]
 GradeLetter = Literal["A", "B", "C"]
+ApprovalStatus = Literal["approved", "pending", "declined"]
 
 
 class Detection(BaseModel):
@@ -66,6 +67,7 @@ class GradingResult(BaseModel):
     total_roll_penalty_points: int = 0
     points_per_100_sq_yds: float
     grade: GradeLetter
+    approval_status: ApprovalStatus = "pending"
     grading_standard: Literal["ASTM D5430-13"] = "ASTM D5430-13"
     grading_preset: GradingPreset = "standard"
     pixels_per_inch: float
@@ -107,7 +109,7 @@ class AnalysisResponse(GradingResult):
     roll_id: str | None = None
     machine_id: str = "LOOM-01"
     shift: str = "Shift A"
-    inspected_by: str = "Shift Operator"
+    inspected_by: str = "QA Manager"
     analysis_id: str
     media_type: Literal["image", "video"]
     annotated_url: str
@@ -119,11 +121,7 @@ class AnalysisResponse(GradingResult):
     warnings: list[str]
     image_width: int | None = None
     image_height: int | None = None
-    baseline_configured: bool = False
-    baseline_similarity_score: float | None = None
-    weave_deviation_flag: bool = False
     latency_ms: float = Field(default=0.0, ge=0)
-    user_role: Literal["operator", "manager", "maintenance"] = "operator"
 
 
 class RollFrameResult(BaseModel):
@@ -144,9 +142,6 @@ class RollFrameResult(BaseModel):
     image_width: int | None = None
     image_height: int | None = None
     inspected_length_inches: float = Field(gt=0)
-    baseline_configured: bool = False
-    baseline_similarity_score: float | None = None
-    weave_deviation_flag: bool = False
     latency_ms: float = Field(default=0.0, ge=0)
 
 
@@ -156,7 +151,7 @@ class RollAnalysisResponse(GradingResult):
     roll_id: str
     machine_id: str = "LOOM-01"
     shift: str = "Shift A"
-    inspected_by: str = "Shift Operator"
+    inspected_by: str = "QA Manager"
     analysis_id: str
     media_type: Literal["image"] = "image"
     annotated_url: str
@@ -170,8 +165,4 @@ class RollAnalysisResponse(GradingResult):
     warnings: list[str]
     image_width: int | None = None
     image_height: int | None = None
-    baseline_configured: bool = False
-    baseline_similarity_score: float | None = None
-    weave_deviation_flag: bool = False
     latency_ms: float = Field(default=0.0, ge=0)
-    user_role: Literal["operator", "manager", "maintenance"] = "operator"

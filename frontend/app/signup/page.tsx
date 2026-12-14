@@ -8,30 +8,9 @@ import {
   API_BASE,
   FACTORY_SHIFTS,
   evaluatePasswordStrength,
-  formatRoleLabel,
   type FactoryShift,
-  type UserRole,
 } from "../../lib/analysis";
 import { useAuth } from "../../lib/auth";
-
-const ROLE_OPTIONS: ReadonlyArray<{
-  role: UserRole;
-  title: string;
-  badgeHint: string;
-}> = [
-  { role: "operator", title: "Operator", badgeHint: "e.g. OP-105" },
-  { role: "manager", title: "Manager", badgeHint: "e.g. MGR-02" },
-  { role: "maintenance", title: "Maintenance", badgeHint: "e.g. MNT-08" },
-];
-
-const ROLE_PERMISSION_DESCRIPTIONS: Record<UserRole, string> = {
-  operator:
-    "Run live/batch fabric inspections, review AI defect boxes, dismiss false positives, and log shift yield.",
-  maintenance:
-    "Monitor loom health trends, inspect track-alignment warnings, and mark machine faults resolved.",
-  manager:
-    "Full access to live inspection, Golden Baseline calibration, Export Strict grading, yield analytics, and Grade-C alerts.",
-};
 
 export default function SignupPage() {
   const { signup } = useAuth();
@@ -42,9 +21,10 @@ export default function SignupPage() {
   const [employeeId, setEmployeeId] = useState<string>("");
   const [email, setEmail] = useState<string>("");
   const [password, setPassword] = useState<string>("");
+  const [confirmPassword, setConfirmPassword] = useState<string>("");
   const [showPassword, setShowPassword] = useState<boolean>(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState<boolean>(false);
   const [defaultShift, setDefaultShift] = useState<FactoryShift>("Shift A");
-  const [selectedRole, setSelectedRole] = useState<UserRole>("operator");
 
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string>("");
@@ -53,10 +33,10 @@ export default function SignupPage() {
     () => evaluatePasswordStrength(password),
     [password],
   );
+  const passwordsDoNotMatch =
+    confirmPassword.length > 0 && password !== confirmPassword;
 
-  const activeBadgePlaceholder =
-    ROLE_OPTIONS.find((item) => item.role === selectedRole)?.badgeHint ??
-    "e.g. OP-105";
+  const activeBadgePlaceholder = "e.g. MGR-01";
 
   async function handleSignupSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -67,11 +47,15 @@ export default function SignupPage() {
       return;
     }
     if (employeeId.trim().length < 2) {
-      setErrorMessage("Enter a valid Employee / Badge ID (e.g. OP-105).");
+      setErrorMessage("Enter a valid Employee / Badge ID (e.g. MGR-01).");
       return;
     }
     if (password.length < 8) {
       setErrorMessage("Password must contain at least 8 characters.");
+      return;
+    }
+    if (password !== confirmPassword) {
+      setErrorMessage("Passwords do not match.");
       return;
     }
 
@@ -83,7 +67,6 @@ export default function SignupPage() {
         employee_id: employeeId.trim().toUpperCase(),
         email: email.trim(),
         password,
-        role: selectedRole,
         shift: defaultShift,
       });
       setBackendOnline(true);
@@ -348,6 +331,90 @@ export default function SignupPage() {
             </div>
           </div>
 
+          {/* Confirm Password with Show/Hide Eye Toggle */}
+          <div className="auth-field">
+            <label
+              htmlFor="signup-confirm-password-input"
+              className="auth-field-label"
+            >
+              Confirm Password
+            </label>
+
+            <div className="password-input-wrap">
+              <input
+                id="signup-confirm-password-input"
+                type={showConfirmPassword ? "text" : "password"}
+                className="auth-input has-eye-toggle"
+                placeholder="Re-enter your password"
+                autoComplete="new-password"
+                required
+                minLength={8}
+                disabled={submitting}
+                aria-invalid={passwordsDoNotMatch}
+                value={confirmPassword}
+                onChange={(event) => setConfirmPassword(event.target.value)}
+              />
+              <button
+                type="button"
+                className="password-eye-btn"
+                aria-label={
+                  showConfirmPassword
+                    ? "Hide confirm password"
+                    : "Show confirm password"
+                }
+                aria-pressed={showConfirmPassword}
+                onClick={() => setShowConfirmPassword((prev) => !prev)}
+              >
+                {showConfirmPassword ? (
+                  <svg
+                    width="17"
+                    height="17"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+                    <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+                    <line x1="1" y1="1" x2="23" y2="23" />
+                  </svg>
+                ) : (
+                  <svg
+                    width="17"
+                    height="17"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                )}
+              </button>
+            </div>
+
+            {passwordsDoNotMatch && (
+              <p
+                role="alert"
+                style={{
+                  margin: "6px 0 0",
+                  fontSize: "0.8rem",
+                  fontWeight: 600,
+                  color: "var(--coral-text)",
+                }}
+              >
+                Passwords do not match.
+              </p>
+            )}
+          </div>
+
           {/* Default Shift Selector */}
           <div className="auth-field">
             <span className="auth-field-label">Default Shift</span>
@@ -375,59 +442,18 @@ export default function SignupPage() {
             </div>
           </div>
 
-          {/* Role Selector + Dynamic Role Permission Preview Box */}
-          <div className="auth-field">
-            <span className="auth-field-label">Role</span>
-            <div
-              className="shift-segmented"
-              role="radiogroup"
-              aria-label="Factory Role"
-            >
-              {ROLE_OPTIONS.map((opt) => {
-                const isActive = selectedRole === opt.role;
-                return (
-                  <button
-                    key={opt.role}
-                    type="button"
-                    role="radio"
-                    aria-checked={isActive}
-                    disabled={submitting}
-                    className={`shift-pill-btn ${isActive ? "is-active" : ""}`}
-                    onClick={() => setSelectedRole(opt.role)}
-                  >
-                    {opt.title}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Dynamic Role Permission Preview Box */}
-            <div
-              className="role-permission-preview-box"
-              role="status"
-              aria-live="polite"
-            >
-              <span className="role-preview-header">
-                <span
-                  className={`user-role-dot role-${selectedRole}`}
-                  aria-hidden="true"
-                />
-                <strong>{formatRoleLabel(selectedRole)} Permissions</strong>
-              </span>
-              <p className="role-preview-copy">
-                {ROLE_PERMISSION_DESCRIPTIONS[selectedRole]}
-              </p>
-            </div>
-          </div>
-
-          <button type="submit" className="analyze-cta" disabled={submitting}>
+          <button
+            type="submit"
+            className="analyze-cta"
+            disabled={submitting || passwordsDoNotMatch}
+          >
             {submitting ? (
               <>
                 <span className="spinner-ring" aria-hidden="true" />
-                <span>Creating {formatRoleLabel(selectedRole)} account…</span>
+                <span>Creating Manager account…</span>
               </>
             ) : (
-              <span>Create Account &amp; Enter Workspace →</span>
+              <span>Create Manager Account &amp; Enter Workspace →</span>
             )}
           </button>
         </form>

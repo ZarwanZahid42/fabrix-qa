@@ -1,4 +1,4 @@
-"""FastAPI contract, ASTM recalculation, Golden Sample OpenCV, RBAC, and warm-worker tests."""
+"""FastAPI contract, ASTM recalculation, Manager thresholds, and warm-worker tests."""
 
 import base64
 import logging
@@ -18,11 +18,7 @@ from fastapi.testclient import TestClient
 from app.db import database
 from app.main import app
 from app.services import analysis_service as service
-from app.services import (
-    baseline_service,
-    preprocessing_service,
-    report_service,
-)
+from app.services import preprocessing_service, report_service
 from app.services.grading_engine import reset_threshold_configuration
 
 client = TestClient(app)
@@ -175,13 +171,9 @@ def _woven_swatch_png(pitch: int = 8, contrast: int = 45, base: int = 180) -> by
 
 
 @pytest.fixture(autouse=True)
-def _isolated_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+def _isolated_state(tmp_path: Path) -> Iterator[None]:
     reset_threshold_configuration()
     report_service.reset_escalations()
-    monkeypatch.setattr(
-        baseline_service, "BASELINE_FILE", tmp_path / "golden_baseline.json"
-    )
-    baseline_service.reset_golden_baseline_cache()
     db_file = tmp_path / "fabrix_qa.db"
     database.configure_database(f"sqlite:///{db_file.as_posix()}", seed=True)
     yield
@@ -269,16 +261,9 @@ def test_recalculate_grade_endpoint_and_presets() -> None:
     assert std_res.json()["points_per_100_sq_yds"] == 16.0
     assert std_res.json()["grade"] == "A"
 
-    # Operator is blocked (403) from switching to Export Strict preset
-    strict_denied = client.post(
-        "/api/recalculate-grade?grading_preset=export_strict", json=payload
-    )
-    assert strict_denied.status_code == 403
-
     strict_res = client.post(
         "/api/recalculate-grade?grading_preset=export_strict",
         json=payload,
-        headers={"X-User-Role": "manager"},
     )
     assert strict_res.status_code == 200
     assert strict_res.json()["grade"] == "B"
@@ -287,7 +272,6 @@ def test_recalculate_grade_endpoint_and_presets() -> None:
     after_dismiss = client.post(
         "/recalculate-grade",
         json={**payload, "grading_preset": "export_strict", "dismissed_indices": [0]},
-        headers={"X-User-Role": "manager"},
     )
     assert after_dismiss.status_code == 200
     body = after_dismiss.json()
@@ -297,88 +281,14 @@ def test_recalculate_grade_endpoint_and_presets() -> None:
     assert body["dismissed_count"] == 1
 
 
-def test_golden_sample_baseline_and_weave_deviation(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setattr(service, "ARTIFACTS", tmp_path)
-    golden_png = _woven_swatch_png(pitch=8, contrast=45, base=180)
-    deviant_png = _encode_png(np.full((128, 128, 3), 20, dtype=np.uint8))
-
-    # Initially unconfigured
-    status_before = client.get("/baseline/golden")
-    assert status_before.status_code == 200
-    assert status_before.json()["configured"] is False
-
-    # Operator is forbidden from registering Golden Sample
-    denied = client.post(
-        "/baseline/golden",
-        files={"file": ("grade_a.png", golden_png, "image/png")},
-        headers={"X-User-Role": "operator"},
-    )
-    assert denied.status_code == 403
-
-    # Manager registers Golden Sample successfully
-    registered = client.post(
-        "/baseline/golden",
-        files={"file": ("grade_a.png", golden_png, "image/png")},
-        headers={"X-User-Role": "manager"},
-    )
-    assert registered.status_code == 200
-    reg_body = registered.json()
-    assert reg_body["configured"] is True
-    assert reg_body["laplacian_variance"] > 0
-    assert len(reg_body["grayscale_histogram"]) == 32
-
-    def clean_pipeline(source: Path, directory: Path, media_type: str) -> dict:
-        (directory / "annotated.png").write_bytes(source.read_bytes())
-        return {"detections": [], "frames_processed": 1, "model_sha256": "b" * 64}
-
-    monkeypatch.setattr(service, "run_pipeline", clean_pipeline)
-
-    # Identical weave -> ~100% similarity, weave_deviation_flag=False, and valid OpenCV preprocessed_image
-    same_check = client.post(
-        "/api/analyze", files={"file": ("swatch_ok.png", golden_png, "image/png")}
-    )
-    assert same_check.status_code == 200
-    assert same_check.json()["baseline_configured"] is True
-    assert same_check.json()["baseline_similarity_score"] == 100.0
-    assert same_check.json()["weave_deviation_flag"] is False
-    assert same_check.json()["preprocessed_image"].startswith("data:image/png;base64,")
-
-    # Strongly deviating dark smooth surface -> low similarity, weave_deviation_flag=True
-    dev_check = client.post(
-        "/api/analyze", files={"file": ("swatch_bad.png", deviant_png, "image/png")}
-    )
-    assert dev_check.status_code == 200
-    assert dev_check.json()["baseline_similarity_score"] < 60.0
-    assert dev_check.json()["weave_deviation_flag"] is True
-
-
-def test_rbac_enforcement_header_fallback(
+def test_manager_escalation_and_threshold_overrides(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(service, "ARTIFACTS", tmp_path)
 
-    # Unknown role rejected with 403
-    bad_role = client.get("/grading/thresholds", headers={"X-User-Role": "guest"})
-    assert bad_role.status_code == 403
-
-    # Operator blocked from acknowledging Grade-C escalations & overriding thresholds
-    assert client.post("/alerts/acknowledge", json={"grade": "C"}).status_code == 403
-    assert (
-        client.post(
-            "/grading/thresholds",
-            json={"preset": "standard", "grade_a_max": 18.0, "grade_b_max": 36.0},
-            headers={"X-User-Role": "operator"},
-        ).status_code
-        == 403
-    )
-
-    # Manager succeeds on both privileged actions
     ack = client.post(
         "/alerts/acknowledge",
         json={"roll_id": "ROLL-77", "grade": "C", "points_per_100_sq_yds": 44.2},
-        headers={"X-User-Role": "manager"},
     )
     assert ack.status_code == 200
     assert ack.json()["acknowledged_by_role"] == "manager"
@@ -386,7 +296,6 @@ def test_rbac_enforcement_header_fallback(
     thresh = client.post(
         "/grading/thresholds",
         json={"preset": "standard", "grade_a_max": 18.0, "grade_b_max": 36.0},
-        headers={"X-User-Role": "manager"},
     )
     assert thresh.status_code == 200
     assert thresh.json()["presets"]["standard"]["grade_a_max"] == 18.0
@@ -566,13 +475,13 @@ def test_cors_allowlist() -> None:
         headers={
             "Origin": "http://localhost:3000",
             "Access-Control-Request-Method": "POST",
-            "Access-Control-Request-Headers": "Authorization, X-User-Role",
+            "Access-Control-Request-Headers": "Authorization, Content-Type",
         },
     )
     assert allowed.headers["access-control-allow-origin"] == "http://localhost:3000"
     allow_headers = allowed.headers["access-control-allow-headers"].lower()
-    assert "x-user-role" in allow_headers
     assert "authorization" in allow_headers
+    assert "x-user-role" not in allow_headers
     denied = client.options(
         "/api/analyze",
         headers={

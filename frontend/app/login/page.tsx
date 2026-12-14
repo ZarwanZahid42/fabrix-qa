@@ -8,12 +8,11 @@ import {
   API_BASE,
   FACTORY_SHIFTS,
   type FactoryShift,
-  type UserRole,
 } from "../../lib/analysis";
-import { DEMO_ACCOUNT_PRESETS, useAuth } from "../../lib/auth";
+import { useAuth } from "../../lib/auth";
 
 export default function LoginPage() {
-  const { login, loginDemoRole } = useAuth();
+  const { login } = useAuth();
   const { theme, toggleTheme, backendOnline, setBackendOnline } =
     useWorkspace();
 
@@ -24,7 +23,6 @@ export default function LoginPage() {
   const [rememberShift, setRememberShift] = useState<boolean>(true);
 
   const [submitting, setSubmitting] = useState<boolean>(false);
-  const [activeDemoRole, setActiveDemoRole] = useState<UserRole | null>(null);
   const [errorMessage, setErrorMessage] = useState<string>("");
 
   async function handleFormSubmit(event: FormEvent<HTMLFormElement>) {
@@ -37,7 +35,6 @@ export default function LoginPage() {
     }
 
     setSubmitting(true);
-    setActiveDemoRole(null);
     setErrorMessage("");
     try {
       await login(trimmedIdentifier, password, {
@@ -58,42 +55,6 @@ export default function LoginPage() {
       );
     } finally {
       setSubmitting(false);
-    }
-  }
-
-  async function handleQuickDemoLogin(presetRole: UserRole) {
-    if (submitting) return;
-    const preset = DEMO_ACCOUNT_PRESETS.find(
-      (item) => item.role === presetRole,
-    );
-    if (!preset) return;
-
-    setIdentifier(preset.employeeId);
-    setPassword(preset.password);
-    setSubmitting(true);
-    setActiveDemoRole(preset.role);
-    setErrorMessage("");
-
-    try {
-      await loginDemoRole(preset.role, {
-        shift: selectedShift,
-        rememberShift,
-      });
-      setBackendOnline(true);
-    } catch (failure) {
-      if (failure instanceof TypeError) {
-        setBackendOnline(false);
-      }
-      setErrorMessage(
-        failure instanceof TypeError
-          ? `Cannot reach the Edge Node backend at ${API_BASE}. Start the FastAPI server first.`
-          : failure instanceof Error
-            ? failure.message
-            : "Demo sign-in failed.",
-      );
-    } finally {
-      setSubmitting(false);
-      setActiveDemoRole(null);
     }
   }
 
@@ -312,7 +273,7 @@ export default function LoginPage() {
           </label>
 
           <button type="submit" className="analyze-cta" disabled={submitting}>
-            {submitting && !activeDemoRole ? (
+            {submitting ? (
               <>
                 <span className="spinner-ring" aria-hidden="true" />
                 <span>Signing in to {selectedShift}…</span>
@@ -323,41 +284,10 @@ export default function LoginPage() {
           </button>
         </form>
 
-        {/* Quick Demo Role Access (1-Click Login) */}
-        <div
-          className="quick-demo-strip"
-          aria-label="Quick Demo Role Access"
-        >
-          <div className="quick-demo-label-row">
-            <span className="quick-demo-title">
-              Quick Demo Role Access (1-Click)
-            </span>
-            <span className="quick-demo-shift-tag">{selectedShift}</span>
-          </div>
-          <div className="quick-demo-pills-row">
-            {DEMO_ACCOUNT_PRESETS.map((preset) => {
-              const isBusyThis = submitting && activeDemoRole === preset.role;
-              return (
-                <button
-                  key={preset.role}
-                  type="button"
-                  className={`quick-demo-pill role-${preset.role}`}
-                  disabled={submitting}
-                  onClick={() => {
-                    void handleQuickDemoLogin(preset.role);
-                  }}
-                >
-                  {isBusyThis ? "Signing in…" : preset.buttonLabel}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
         {/* Footer Link: Signup */}
         <div className="auth-card-footer">
           <span>
-            New staff member?{" "}
+            New Manager?{" "}
             <Link href="/signup" className="change-sample-link">
               Create account →
             </Link>

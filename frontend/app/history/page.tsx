@@ -7,9 +7,11 @@ import { WorkspaceHeader } from "../../components/WorkspaceHeader";
 import { useWorkspace } from "../../components/WorkspaceProvider";
 import {
   API_BASE,
+  decideRollStatusApi,
   fetchRollHistory,
   fetchRollHistoryDetail,
   formatDefectLabel,
+  type ApprovalStatus,
   type Grade,
   type RollHistoryDetail,
   type RollHistoryItem,
@@ -36,7 +38,7 @@ function formatHistoryTimestamp(iso: string): string {
 }
 
 export default function RollHistoryPage() {
-  const { role, setBackendOnline } = useWorkspace();
+  const { setBackendOnline } = useWorkspace();
 
   const [historyData, setHistoryData] =
     useState<RollHistoryListResponse | null>(null);
@@ -52,7 +54,19 @@ export default function RollHistoryPage() {
   const [selectedDetail, setSelectedDetail] =
     useState<RollHistoryDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState<boolean>(false);
+  const [decisionBusyId, setDecisionBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string>("");
+
+  useEffect(() => {
+    if (!selectedDetail) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setSelectedDetail(null);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedDetail]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -66,7 +80,6 @@ export default function RollHistoryPage() {
           sort: sortOrder,
           page,
           pageSize: 15,
-          role,
           signal: controller.signal,
         });
         if (!active) return;
@@ -100,13 +113,13 @@ export default function RollHistoryPage() {
       active = false;
       controller.abort();
     };
-  }, [gradeFilter, searchQuery, sortOrder, page, refreshTick, role, setBackendOnline]);
+  }, [gradeFilter, searchQuery, sortOrder, page, refreshTick, setBackendOnline]);
 
   async function handleOpenDetails(item: RollHistoryItem) {
     setDetailLoading(true);
     setActionError("");
     try {
-      const detail = await fetchRollHistoryDetail(item.analysis_id, role);
+      const detail = await fetchRollHistoryDetail(item.analysis_id);
       setSelectedDetail(detail);
     } catch (failure) {
       setActionError(
@@ -116,6 +129,54 @@ export default function RollHistoryPage() {
       );
     } finally {
       setDetailLoading(false);
+    }
+  }
+
+  function resolveApprovalStatus(item: RollHistoryItem): ApprovalStatus {
+    if (
+      item.approval_status === "approved" ||
+      item.approval_status === "declined" ||
+      item.approval_status === "pending"
+    ) {
+      return item.approval_status;
+    }
+    return item.grade === "A" ? "approved" : "pending";
+  }
+
+  async function handleHistoryDecision(
+    item: RollHistoryItem,
+    decision: "approved" | "declined",
+  ) {
+    if (decisionBusyId) return;
+    setDecisionBusyId(item.analysis_id);
+    setActionError("");
+    try {
+      const updated = await decideRollStatusApi(item.analysis_id, decision);
+      setHistoryData((prev) =>
+        prev
+          ? {
+              ...prev,
+              items: prev.items.map((row) =>
+                row.analysis_id === item.analysis_id
+                  ? { ...row, ...updated }
+                  : row,
+              ),
+            }
+          : prev,
+      );
+      setSelectedDetail((prev) =>
+        prev && prev.analysis_id === item.analysis_id
+          ? { ...prev, ...updated }
+          : prev,
+      );
+    } catch (failure) {
+      setActionError(
+        failure instanceof Error
+          ? failure.message
+          : "Could not save roll decision.",
+      );
+    } finally {
+      setDecisionBusyId(null);
     }
   }
 
@@ -208,52 +269,46 @@ export default function RollHistoryPage() {
 
       {/* Filters & Table */}
       <section className="card-panel">
-        <div
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            gap: 12,
-            alignItems: "center",
-            justifyContent: "space-between",
-            marginBottom: 14,
-          }}
-        >
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+        <div className="history-filter-toolbar">
+          <div
+            className="history-grade-filter-group"
+            role="group"
+            aria-label="Filter roll history by grade"
+          >
+            <span className="history-filter-label">Grade Filter</span>
             {(["ALL", "A", "B", "C"] as const).map((g) => {
               const active = gradeFilter === g;
+              const count =
+                g === "ALL"
+                  ? summary?.total_rolls
+                  : g === "A"
+                    ? summary?.grade_a_count
+                    : g === "B"
+                      ? summary?.grade_b_count
+                      : summary?.grade_c_count;
               return (
                 <button
                   key={g}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => {
                     setGradeFilter(g);
                     setPage(1);
                   }}
-                  className="action-btn"
-                  style={
-                    active
-                      ? {
-                          background: "var(--cta-bg)",
-                          color: "#FFFFFF",
-                          borderColor: "var(--cta-bg)",
-                        }
-                      : undefined
-                  }
+                  className={`grade-filter-pill tabular ${active ? `is-active-${g}` : ""}`}
                 >
-                  {g === "ALL" ? "All Grades" : `Grade ${g}`}
+                  <span>{g === "ALL" ? "All Grades" : `Grade ${g}`}</span>
+                  {typeof count === "number" && (
+                    <span style={{ opacity: 0.78, fontSize: "0.78rem" }}>
+                      ({count})
+                    </span>
+                  )}
                 </button>
               );
             })}
           </div>
 
-          <div
-            style={{
-              display: "flex",
-              flexWrap: "wrap",
-              gap: 10,
-              alignItems: "center",
-            }}
-          >
+          <div className="history-search-sort-group">
             <input
               type="search"
               value={searchQuery}
@@ -340,6 +395,7 @@ export default function RollHistoryPage() {
                   <th style={{ padding: "10px 8px" }}>Yield %</th>
                   <th style={{ padding: "10px 8px" }}>Points</th>
                   <th style={{ padding: "10px 8px" }}>Grade</th>
+                  <th style={{ padding: "10px 8px" }}>Status</th>
                   <th style={{ padding: "10px 8px", textAlign: "right" }}>
                     Actions
                   </th>
@@ -433,6 +489,24 @@ export default function RollHistoryPage() {
                           Grade {item.grade}
                         </span>
                       </td>
+                      <td style={{ padding: "11px 8px" }}>
+                        {(() => {
+                          const status = resolveApprovalStatus(item);
+                          return (
+                            <span
+                              className={`approval-status-badge status-${status}`}
+                            >
+                              {status === "approved"
+                                ? item.grade === "A"
+                                  ? "✓ Auto-Approved"
+                                  : "✓ Approved"
+                                : status === "declined"
+                                  ? "✕ Declined"
+                                  : "Pending Review"}
+                            </span>
+                          );
+                        })()}
+                      </td>
                       <td
                         style={{
                           padding: "11px 8px",
@@ -445,8 +519,41 @@ export default function RollHistoryPage() {
                             display: "inline-flex",
                             gap: 8,
                             justifyContent: "flex-end",
+                            alignItems: "center",
                           }}
                         >
+                          {item.grade !== "A" && (
+                            <>
+                              <button
+                                type="button"
+                                className={`action-btn ${resolveApprovalStatus(item) === "approved" ? "is-verified" : "is-primary-outline"}`}
+                                style={{ padding: "5px 10px", fontSize: "12px" }}
+                                disabled={
+                                  decisionBusyId === item.analysis_id ||
+                                  resolveApprovalStatus(item) === "approved"
+                                }
+                                onClick={() => {
+                                  void handleHistoryDecision(item, "approved");
+                                }}
+                              >
+                                Approve Roll
+                              </button>
+                              <button
+                                type="button"
+                                className={`action-btn ${resolveApprovalStatus(item) === "declined" ? "is-declined" : "is-decline-outline"}`}
+                                style={{ padding: "5px 10px", fontSize: "12px" }}
+                                disabled={
+                                  decisionBusyId === item.analysis_id ||
+                                  resolveApprovalStatus(item) === "declined"
+                                }
+                                onClick={() => {
+                                  void handleHistoryDecision(item, "declined");
+                                }}
+                              >
+                                Decline Roll
+                              </button>
+                            </>
+                          )}
                           <button
                             type="button"
                             className="action-btn"
@@ -533,14 +640,39 @@ export default function RollHistoryPage() {
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="card-header">
+            <div className="card-header" style={{ alignItems: "flex-start" }}>
               <div>
-                <h2 style={{ margin: 0, fontSize: "1.1rem", fontWeight: 700 }}>
-                  {selectedDetail.roll_id} · Grade {selectedDetail.grade}
-                </h2>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 10,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <h2 style={{ margin: 0, fontSize: "1.1rem", fontWeight: 700 }}>
+                    {selectedDetail.roll_id} · Grade {selectedDetail.grade}
+                  </h2>
+                  {(() => {
+                    const status = resolveApprovalStatus(selectedDetail);
+                    return (
+                      <span
+                        className={`approval-status-badge status-${status}`}
+                      >
+                        {status === "approved"
+                          ? selectedDetail.grade === "A"
+                            ? "✓ Auto-Approved"
+                            : "✓ Approved"
+                          : status === "declined"
+                            ? "✕ Declined"
+                            : "Pending Review"}
+                      </span>
+                    );
+                  })()}
+                </div>
                 <p
                   style={{
-                    margin: "2px 0 0",
+                    margin: "4px 0 0",
                     fontSize: "0.8rem",
                     color: "var(--text-muted)",
                   }}
@@ -552,10 +684,25 @@ export default function RollHistoryPage() {
               </div>
               <button
                 type="button"
-                className="action-btn"
+                className="modal-icon-close-btn"
+                aria-label="Close"
+                title="Close"
                 onClick={() => setSelectedDetail(null)}
               >
-                Close
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
               </button>
             </div>
 
@@ -630,16 +777,44 @@ export default function RollHistoryPage() {
               )}
             </div>
 
-            {selectedDetail.warnings.length > 0 && (
-              <div style={{ marginTop: 14 }}>
-                <strong style={{ fontSize: "0.85rem" }}>
-                  QA &amp; Calibration Notes
-                </strong>
-                <ul className="cautions-list" style={{ marginTop: 6 }}>
-                  {selectedDetail.warnings.map((w) => (
-                    <li key={w}>{w}</li>
-                  ))}
-                </ul>
+            {selectedDetail.grade !== "A" && (
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "flex-end",
+                  gap: 10,
+                  marginTop: 16,
+                  paddingTop: 14,
+                  borderTop: "1px solid var(--border-subtle)",
+                }}
+              >
+                <button
+                  type="button"
+                  className={`action-btn ${resolveApprovalStatus(selectedDetail) === "approved" ? "is-verified" : "is-primary-outline"}`}
+                  disabled={
+                    decisionBusyId === selectedDetail.analysis_id ||
+                    resolveApprovalStatus(selectedDetail) === "approved"
+                  }
+                  onClick={() => {
+                    void handleHistoryDecision(selectedDetail, "approved");
+                  }}
+                >
+                  Approve Roll
+                </button>
+                <button
+                  type="button"
+                  className={`action-btn ${resolveApprovalStatus(selectedDetail) === "declined" ? "is-declined" : "is-decline-outline"}`}
+                  disabled={
+                    decisionBusyId === selectedDetail.analysis_id ||
+                    resolveApprovalStatus(selectedDetail) === "declined"
+                  }
+                  onClick={() => {
+                    void handleHistoryDecision(selectedDetail, "declined");
+                  }}
+                >
+                  Decline Roll
+                </button>
               </div>
             )}
           </div>

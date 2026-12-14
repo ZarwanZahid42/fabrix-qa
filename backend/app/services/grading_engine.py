@@ -479,6 +479,7 @@ def evaluate_roll_inspection(
         total_roll_penalty_points=capped_penalty_points,
         points_per_100_sq_yds=points_per_100_sq_yds,
         grade=grade,
+        approval_status="approved" if grade == "A" else "pending",
         grading_preset=grading_preset,
         pixels_per_inch=round(resolved_ppi, 4),
         fabric_width_inches=round(resolved_width_in, 4),
